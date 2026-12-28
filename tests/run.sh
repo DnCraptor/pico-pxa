@@ -5,10 +5,11 @@
 #   DEFS=-DTRAP_HIST tests/run.sh      also says which instructions are interpreted, and how often
 #   tests/run.sh exe FILE              runs a CE program (ARM), whatever it needs
 #   tests/run.sh sweep FILE            translates all of a program of Microsoft's compiler, runs nothing
+#   tests/run.sh bench                 host instructions run for one guest instruction
 # Needs gcc-arm-none-eabi, newlib, qemu-user and qemu-system-arm.
 # SPDX-License-Identifier: MIT
 set -e -o pipefail
-MODE=; case "$1" in exe|sweep) MODE=$1; FILE=$(realpath "$2");; esac
+MODE=; case "$1" in exe|sweep) MODE=$1; FILE=$(realpath "$2");; bench) MODE=$1;; esac
 cd "$(dirname "$0")"
 SEEDS=${1:-20}; CASES=${CASES:-400}
 B=${BUILD:-../build-tests}
@@ -33,6 +34,21 @@ esac
 build_elf & P1=$!
 build_ce ce & P2=$!
 wait $P1; wait $P2
+if [ -n "$MODE" ]; then
+    # Rounds 2 to 5, so that starting and translating do not count. The timer: 50 instructions.
+    for n in 1 5; do for at in low high; do
+        L=$LOW; [ $at = high ] && L=$HIGH
+        $G $L -DN=$n guest/bench.c -o "$B/bench-$at-$n.elf"
+        m33 xlat "$B/bench-$at-$n.elf" 2>&1 | sed -n 's/.*timer //p' > "$B/bench-$at-$n.t" &
+    done; qemu-arm -cpu pxa255 -one-insn-per-tb -d exec,nochain -D /dev/stderr "$B/bench-low-$n.elf" 2>&1 >/dev/null | grep -c '^Trace' > "$B/bench-$n.g" & done
+    wait
+    g=$(($(cat "$B/bench-5.g") - $(cat "$B/bench-1.g")))
+    for at in high low; do
+        h=$((($(cat "$B/bench-$at-5.t") - $(cat "$B/bench-$at-1.t")) * 50))
+        echo "$at: $g guest instructions, $h host, $((h * 100 / g))/100"
+    done
+    exit
+fi
 
 pxa() { qemu-arm -cpu pxa255 "$1"; }
 verdict() { # name expected

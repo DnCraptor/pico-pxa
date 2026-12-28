@@ -19,9 +19,6 @@ enum { S_CTX = 16, S_L1 = 17, S_R12 = 18, S_U = 19, S_LR = 22 };    /* xlat_rt.S
 #define MAX_CHECKS 1024             /* a power of two; three quarters are used */
 #define RET_MAGIC 0xffff0ff0u       /* xlat_rt.S: the return address of xlat_call() */
 
-#ifndef XLAT_HOT
-#define XLAT_HOT
-#endif
 #ifndef XLAT_COLD_BSS               /* tables looked at only on a miss: PSRAM in the firmware */
 #define XLAT_COLD_BSS
 #endif
@@ -984,6 +981,8 @@ void xlat_init(void *mem, uint32_t bytes) {
 void xlat_set_native(uint32_t lo, uint32_t hi) { native_lo = lo; native_hi = hi; }
 void xlat_set_low(uint32_t lo, uint32_t hi, uint32_t host) {
     xlat_low.lo = lo; xlat_low.size = hi - lo; xlat_low.delta = host - lo;
+    n_checks = 0;                                       /* they were another program's */
+    for (uint32_t i = 0; i < MAX_CHECKS; i++) checks[i].guest = 0;
 }
 void xlat_clear_const(void) { n_const = 0; }
 bool xlat_add_const(uint32_t lo, uint32_t hi) {
@@ -1075,9 +1074,9 @@ static int region_of(uint32_t host) {
     return hi;
 }
 /* Translates a region again, into a buffer, only to know where each instruction went. */
-static tr_t again;
+static tr_t again XLAT_COLD_BSS;
 static bool redo(int i) {
-    static uint16_t buf[MAX_INSNS * 40];
+    static uint16_t buf[MAX_INSNS * 40] XLAT_COLD_BSS;
     const uint16_t *at = (const uint16_t *)(uintptr_t)regions[i].host;
     uint16_t *b = buf + ((((uintptr_t)buf ^ (uintptr_t)at) & 2) ? 1 : 0);   /* the same alignment */
     again.dry = true;

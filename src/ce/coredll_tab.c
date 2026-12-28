@@ -35,9 +35,12 @@ NAMES(X)
 
 /* ---- what is missing ---- */
 
+#ifndef CE_COLD_BSS
+#define CE_COLD_BSS
+#endif
 #define STUBS 512
 uint32_t ce_missing_imports;
-static struct { const char *name; uint16_t ordinal; char dll[14]; } missing[STUBS];     /* the name is in the image */
+static struct { const char *name; uint16_t ordinal; char dll[14]; } missing[STUBS] CE_COLD_BSS;     /* the name is in the image */
 
 extern char ce_stubs[];
 __asm__(
