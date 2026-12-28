@@ -104,6 +104,11 @@ set_source_files_properties(src/ce/coredll_tab.c PROPERTIES COMPILE_DEFINITIONS 
 target_link_libraries(pico_pxa frank_storage frank_video frank_input hardware_exception)
 target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}"
     FRANK_INPUT_NO_MOUSE=1)         # until there are windows; its pin on M2 may be the PSRAM's (GPIO0)
+# The banner's board: murr says "FRANK M2 (Murmulator 2.0 pinout)"
+if(FRANK_BOARD STREQUAL "M2")
+    set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/board_name.h")
+endif()
 pico_set_program_version(pico_pxa ${FIRMWARE_VERSION})
 frank_firmware(pico_pxa NAME pico-pxa)
 

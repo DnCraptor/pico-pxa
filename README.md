@@ -33,7 +33,7 @@ cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.01.uf2`: board, CPU clock, core voltage,
 PSRAM clock, version (from `version.txt`). The monitor (HDMI or VGA, whichever is connected)
 shows an 80x30 console; with a PS/2 keyboard, `run hello.exe` there runs a program from the SD
-card, `sd` lists the card, `help` the commands. The same console is on the board's own USB port
+card, `ls` lists the card, `help` the commands. The same console is on the board's own USB port
 (CDC), where a command is `~C run hello.exe~`; with `-DFRANK_CONSOLE=uart` it is on the UART, and
 the USB port takes a keyboard. `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only. For the
 speed on the board:

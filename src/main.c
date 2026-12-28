@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "frank/platform.h"
 #include "frank/storage.h"
@@ -121,6 +122,29 @@ static bool alive(repeating_timer_t *t) {
     return true;
 }
 
+/* The names in a folder of the card, in columns; exe: the programs only */
+static bool list(const char *path, bool exe) {
+    FFDIR d;
+    FILINFO fi;
+    FRESULT r = f_opendir(&d, path);
+    if (r != FR_OK) { printf("%s: %s (%d)\n", path, r == FR_NO_PATH ? "no such folder" : "cannot read", r); return false; }
+    uint32_t col = 0;
+    bool any = false;
+    while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
+        bool dir = fi.fattrib & AM_DIR;
+        uint32_t n = strlen(fi.fname), w = (n + dir + 1 + 19) / 20 * 20;
+        if (exe && (dir || n < 4 || strcasecmp(fi.fname + n - 4, ".exe"))) continue;
+        if (col && col + w > 80) { printf("\n"); col = 0; }
+        printf("%s%-*s", fi.fname, (int)(col + w < 80 ? w - n : dir), dir ? "/" : "");
+        col += w;
+        any = true;
+    }
+    if (col) printf("\n");
+    f_closedir(&d);
+    return any;
+}
+static void cmd_ls(const char *path) { list(*path ? path : "/", false); }
+
 static void cmd_run(const char *line) {
     char path[64];
     WCHAR wpath[64], args[128];
@@ -136,7 +160,14 @@ static void cmd_run(const char *line) {
 
     static FIL f;
     FRESULT r = f_open(&f, path, FA_READ);
-    if (r != FR_OK) { printf("%s: error %d\n", path, r); return; }
+    if (r != FR_OK) {
+        if (r != FR_NO_FILE) { printf("%s: %s (%d)\n", path, r == FR_NO_PATH ? "no such folder" : "cannot open", r); return; }
+        char *name = strrchr(path, '/');
+        if (name) *name++ = 0;
+        printf("no %s in %s/ on the card; the programs there:\n", name ? name : path, name ? path : "");
+        if (!list(name && *path ? path : "/", true)) printf("none\n");
+        return;
+    }
     xlat_set_low(0, 0, 0);
     xlat_clear_const();
     xlat_flush();
@@ -173,6 +204,7 @@ int main(void) {
     terminal_init();
     frank_init("pico-pxa", PXA_VERSION);
     frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program");
+    frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card");
     terminal_start();
     FRESULT r = frank_sd_mount();
     if (r != FR_OK) printf("no SD card (%d)\n", r);
