@@ -17,16 +17,24 @@ set(PICO_BOARD pico2 CACHE STRING "Board type")
 # pico-pxa: Windows CE programs on an RP2350.
 # SPDX-License-Identifier: MIT
 #
-#   cmake -B build -DFRANK_BOARD=M2 -DFRANK_SDK=../murr && cmake --build build
+#   git submodule update --init
+#   cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 #
-# The boards, drivers and boot come from murr (frank-sdk), https://github.com/DnCraptor/murr.
+# The boards, drivers and boot come from murr, https://github.com/DnCraptor/murr: the submodule
+# frank-sdk, as murr calls itself. -DFRANK_SDK=PATH takes another checkout.
 cmake_minimum_required(VERSION 3.19)
 
 set(FRANK_BOARD "M2" CACHE STRING "Board of murr's fleet, with an RP2350 and PSRAM")
-set(FRANK_SDK "${CMAKE_CURRENT_LIST_DIR}/../murr" CACHE PATH "murr's checkout")
+if(NOT FRANK_SDK)
+    set(FRANK_SDK ${CMAKE_CURRENT_LIST_DIR}/frank-sdk)
+endif()
 get_filename_component(FRANK_SDK "${FRANK_SDK}" ABSOLUTE)
+if(NOT EXISTS ${FRANK_SDK}/cmake/board.cmake)
+    message(FATAL_ERROR "No murr in ${FRANK_SDK}. In the project's directory: git submodule update --init\n"
+                        "If that is an old path, delete the build directory as well.")
+endif()
 include(${FRANK_SDK}/cmake/board.cmake)
-include(${FRANK_SDK_DIR}/pico_sdk_import.cmake)
+include(pico_sdk_import.cmake)
 
 project(pico_pxa C CXX ASM)
 set(CMAKE_C_STANDARD 11)

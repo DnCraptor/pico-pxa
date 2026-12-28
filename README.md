@@ -20,11 +20,16 @@ Any ARM program for Windows CE, to see how far it gets and what it misses:
 tests/run.sh exe program.exe
 ```
 
-Firmware, with [murr](https://github.com/DnCraptor/murr) next to this directory; then
-`~C run hello.exe~` in the console runs a program from the SD card:
+Firmware, on [murr](https://github.com/DnCraptor/murr), the submodule `frank-sdk`:
+
+```bash
+git submodule update --init
+```
 
 ```bash
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
+
+Then `~C run hello.exe~` in the console runs a program from the SD card.
 
 MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`.
