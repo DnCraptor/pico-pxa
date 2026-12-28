@@ -5,6 +5,8 @@
 #ifndef TERMINAL_H
 #define TERMINAL_H
 
+#include <stdint.h>
+
 /* Before frank_init(): what stdio prints from now on is kept for the screen. */
 void terminal_init(void);
 /* After frank_init(): the picture, on core 1, and the keyboard. */
@@ -12,5 +14,13 @@ void terminal_start(void);
 /* From the main loop: the line being typed. Enter gives it to frank_console_poll() as a
  * command, "~C line~". */
 void terminal_poll(void);
+
+/* A window over the text, in the middle of the screen: its rows, the frame's two with them; 0
+ * closes it. The text below goes on as if it were not there. */
+enum { WINDOW_COLS = 64, WINDOW_ROWS = 22 };
+typedef enum { ST_CONSOLE, ST_NORMAL, ST_TITLE, ST_PICKED, ST_FRAME, ST_DIM, ST_WARNING, STYLES } style_t;
+void window_open(uint32_t rows, const char *title);
+void window_line(uint32_t row, style_t style, const char *format, ...) __attribute__((format(printf, 3, 4)));
+#define window_close() window_open(0, "")
 
 #endif

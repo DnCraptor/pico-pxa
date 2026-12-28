@@ -6,11 +6,18 @@
 #   tests/run.sh exe FILE              runs a CE program (ARM), whatever it needs
 #   tests/run.sh sweep FILE            translates all of a program of Microsoft's compiler, runs nothing
 #   tests/run.sh bench                 host instructions run for one guest instruction
+#   tests/run.sh pxa                   builds the programs in ../PXA, for the SD card
 # Needs gcc-arm-none-eabi, newlib, qemu-user and qemu-system-arm.
 # SPDX-License-Identifier: MIT
 set -e -o pipefail
-MODE=; case "$1" in exe|sweep) MODE=$1; FILE=$(realpath "$2");; bench) MODE=$1;; esac
+MODE=; case "$1" in exe|sweep) MODE=$1; FILE=$(realpath "$2");; bench|pxa) MODE=$1;; esac
 cd "$(dirname "$0")"
+if [ "$MODE" = pxa ]; then
+    exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
+    exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
+    exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
+    exit
+fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
 B=${BUILD:-../build-tests}
 mkdir -p "$B"

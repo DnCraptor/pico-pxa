@@ -1,6 +1,7 @@
 /*
- * pico-pxa: the firmware. So far a console: "~C run PATH [arguments]~" loads a Windows CE
- * program from the SD card and runs it; the program's debug output is the console's.
+ * pico-pxa: the firmware. So far a console, on the screen and on USB: "run PATH [arguments]"
+ * loads a Windows CE program from the SD card and runs it; the program's debug output is the
+ * console's.
  * SPDX-License-Identifier: MIT
  */
 #include <stdio.h>
@@ -16,8 +17,10 @@
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
 
+#include "card.h"
 #include "ce.h"
 #include "terminal.h"
+#include "ui.h"
 
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 5 ---- */
 
@@ -114,11 +117,13 @@ static bool file_read(void *file, uint32_t off, void *to, uint32_t n) {
     return f_lseek(file, off) == FR_OK && f_read(file, to, n, &got) == FR_OK && got == n;
 }
 
-/* The program has core 0 to itself: a timer keeps the watchdog quiet until threads exist. */
+/* The program has core 0 to itself: a timer keeps the watchdog quiet and looks at the keyboard
+ * until threads exist. */
 static bool alive(repeating_timer_t *t) {
     (void)t;
     frank_watchdog_feed();
     frank_crumb_tick();
+    ui_poll_running();
     return true;
 }
 
@@ -143,18 +148,28 @@ static bool list(const char *path, bool exe) {
     f_closedir(&d);
     return any;
 }
-static void cmd_ls(const char *path) { list(*path ? path : "/", false); }
+static bool have_card(void) {
+    if (card_state != CARD_HERE) printf(card_state == CARD_OUT ? "no SD card\n" : "the card is at the computer: Win+F10\n");
+    return card_state == CARD_HERE;
+}
+static void cmd_ls(const char *path) { if (have_card()) list(*path ? path : ".", false); }
 
 static void cmd_run(const char *line) {
-    char path[64];
-    WCHAR wpath[64], args[128];
-    uint32_t n = strcspn(line, " "), i;
-    if (!n || n >= sizeof path) { printf("run PATH [arguments]\n"); return; }
-    memcpy(path, line, n);
-    path[n] = 0;
+    char path[128];                             /* maybe in quotes; without a folder: in /PXA */
+    WCHAR wpath[sizeof path], args[128];
+    bool quoted = *line == '"';
+    line += quoted;
+    uint32_t n = strcspn(line, quoted ? "\"" : " "), i;
+    uint32_t dir = *line == '/' || memchr(line, ':', n) ? 0 : strlen(card_folder);
+    if (!n || dir + n >= sizeof path) { printf("run PATH [arguments]\n"); return; }
+    if (!have_card()) return;
+    memcpy(path, card_folder, dir);
+    memcpy(path + dir, line, n);
+    path[dir + n] = 0;
     for (i = 0; path[i]; i++) wpath[i] = path[i] == '/' ? '\\' : (uint8_t)path[i];
     wpath[i] = 0;
-    line += n + strspn(line + n, " ");
+    line += n + (quoted && line[n]);
+    line += strspn(line, " ");
     for (i = 0; line[i] && i < count_of(args) - 1; i++) args[i] = (uint8_t)line[i];
     args[i] = 0;
 
@@ -162,10 +177,11 @@ static void cmd_run(const char *line) {
     FRESULT r = f_open(&f, path, FA_READ);
     if (r != FR_OK) {
         if (r != FR_NO_FILE) { printf("%s: %s (%d)\n", path, r == FR_NO_PATH ? "no such folder" : "cannot open", r); return; }
-        char *name = strrchr(path, '/');
-        if (name) *name++ = 0;
-        printf("no %s in %s/ on the card; the programs there:\n", name ? name : path, name ? path : "");
-        if (!list(name && *path ? path : "/", true)) printf("none\n");
+        char *name = strrchr(path, '/');        /* there is one: card_folder's or its own */
+        if (!name) { printf("no %s\n", path); return; }
+        printf("no %s in %.*s; the programs there:\n", name + 1, (int)(name + 1 - path), path);
+        name[name == path || name[-1] == ':'] = 0;
+        if (!list(path, true)) printf("none\n");
         return;
     }
     xlat_set_low(0, 0, 0);
@@ -183,7 +199,7 @@ static void cmd_run(const char *line) {
                (unsigned long)m.base, (unsigned long)m.size, (unsigned long)ce_missing_imports);
         ce_process_init(&m, wpath, args);
         repeating_timer_t t;
-        add_repeating_timer_ms(500, alive, NULL, &t);
+        add_repeating_timer_ms(20, alive, NULL, &t);
         mpu_on(true);
         uint32_t t0 = time_us_32();
         uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + STACK_BYTES, args, 5);
@@ -203,11 +219,11 @@ static void cmd_run(const char *line) {
 int main(void) {
     terminal_init();
     frank_init("pico-pxa", PXA_VERSION);
-    frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program");
-    frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card");
+    frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, from /PXA if no folder is given");
+    frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card; /PXA without one");
+    if (!card_mount()) printf("no SD card\n");
+    ui_settings_load();
     terminal_start();
-    FRESULT r = frank_sd_mount();
-    if (r != FR_OK) printf("no SD card (%d)\n", r);
 
     xlat_init(arena, sizeof arena);
     xlat_set_native(XIP_BASE, XIP_BASE + PICO_FLASH_SIZE_BYTES);
@@ -220,7 +236,10 @@ int main(void) {
         frank_crumb_tick();
         frank_watchdog_feed();
         terminal_poll();
+        ui_poll();
+        const char *program = ui_program();
+        if (program) cmd_run(program);
         frank_console_poll(NULL, NULL);
-        sleep_ms(1);
+        if (!card_poll()) sleep_ms(1);
     }
 }

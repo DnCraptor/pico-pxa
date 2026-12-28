@@ -49,6 +49,9 @@ else()
 endif()
 set(PXA_VIDEO_OUT ${VIDEO_DEFAULT} CACHE STRING "Video output: auto, hdmi or vga")
 set(FRANK_VIDEO_OUT ${PXA_VIDEO_OUT} CACHE STRING "" FORCE)
+if(NOT FRANK_USB_HOST STREQUAL "none")
+    set(FRANK_USB_MSC ON)           # a USB stick is FatFs's 1:/
+endif()
 add_subdirectory(${FRANK_SDK_DIR} frank-sdk)
 
 # version.txt: "MAJOR MINOR", as in murm386: "1 00" is v1.00
@@ -90,7 +93,7 @@ if(FRANK_CONSOLE STREQUAL "uart")
 endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/terminal.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
+set(SOURCES src/main.c src/terminal.c src/ui.c src/card.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
 set_source_files_properties(${SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
@@ -104,10 +107,14 @@ set_source_files_properties(src/ce/coredll_tab.c PROPERTIES COMPILE_DEFINITIONS 
 target_link_libraries(pico_pxa frank_storage frank_video frank_input hardware_exception)
 target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}"
     FRANK_INPUT_NO_MOUSE=1)         # until there are windows; its pin on M2 may be the PSRAM's (GPIO0)
-# The banner's board: murr says "FRANK M2 (Murmulator 2.0 pinout)"
-if(FRANK_BOARD STREQUAL "M2")
-    set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
-        COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/board_name.h")
+if(FRANK_BOARD STREQUAL "M2")       # in the banner and the settings: src/board_name.h
+    target_compile_definitions(pico_pxa PRIVATE FRANK_BOARD_IS_M2=1)
+endif()
+set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/board_name.h")
+if(FRANK_CONSOLE STREQUAL "usb" AND FRANK_USB_HOST STREQUAL "none")     # Win+F10: src/card.c
+    target_compile_definitions(pico_pxa PRIVATE PXA_USB_DISK=1 CFG_TUD_MSC=1 CFG_TUD_MSC_EP_BUFSIZE=4096)
+    target_link_options(pico_pxa PRIVATE -Wl,--wrap=tud_descriptor_configuration_cb)
 endif()
 pico_set_program_version(pico_pxa ${FIRMWARE_VERSION})
 frank_firmware(pico_pxa NAME pico-pxa)

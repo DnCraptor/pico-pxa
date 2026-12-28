@@ -31,15 +31,22 @@ cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
 The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.01.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version (from `version.txt`). The monitor (HDMI or VGA, whichever is connected)
-shows an 80x30 console; with a PS/2 keyboard, `run hello.exe` there runs a program from the SD
-card, `ls` lists the card, `help` the commands. The same console is on the board's own USB port
-(CDC), where a command is `~C run hello.exe~`; with `-DFRANK_CONSOLE=uart` it is on the UART, and
-the USB port takes a keyboard. `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only. For the
-speed on the board:
+PSRAM clock, version (from `version.txt`).
 
-```bash
-tools/cepe.py -o bench.exe tests/ce/bench.c
-```
+Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
+with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
+an 80x30 console; with a PS/2 keyboard, `run bench.exe` there runs `\PXA\bench.exe`, `ls` lists the
+folder, `help` the commands. The keys, as in murm386:
+
+| Keys | |
+|---|---|
+| Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back |
+| Win+F11 | settings: the monitor, the clocks of the RP2350 and the PSRAM (`\PXA\config.ini`) |
+| Win+F12 | devices: the card, the USB disk, a program to run, a restart for new firmware |
+| Ctrl+Alt+Del | restart, also while a program runs |
+
+The same console is on the board's own USB port (CDC), where a command is `~C run bench.exe~`. With
+`-DFRANK_CONSOLE=uart` it is on the UART and the USB port takes a keyboard or a stick (`1:/`), so
+Win+F10 is not there. `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only.
 
 MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`.

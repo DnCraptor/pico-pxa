@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: MIT
  *
  * Core 1 draws each line from the text as it is shown (row(), in the line's interrupt: it and all
- * it reads in SRAM), so there is no frame buffer: 2.4 KB of text, 4 KB of font, 4 lines.
+ * it reads in SRAM), so there is no frame buffer: 2.4 KB of text, 4 KB of font, 4 lines, and
+ * 1.4 KB for the window of the menus.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +17,7 @@
 #include "pico/stdlib.h"
 
 #include "terminal.h"
+#include "ui.h"
 
 #include "drivers/video/composite/font8x16.h"   /* murr's. Not const, so in SRAM; bit 0 is the left pixel */
 
@@ -23,19 +26,63 @@ enum { COLS = 80, ROWS = 30, CELL_H = 16 };
 static uint8_t text[ROWS][COLS];
 static volatile uint32_t cursor;                /* its cell */
 static uint32_t cx, cy;                         /* where the next character goes; cx == COLS: on the next line */
-static uint32_t pixels[16];                     /* four of a glyph's bits as four pixels */
+static uint8_t window[WINDOW_ROWS][WINDOW_COLS], window_style[WINDOW_ROWS];
+static volatile uint32_t window_rows;
+static uint32_t pixels[STYLES][16];             /* four of a glyph's bits as four pixels */
 static uint8_t lines[4][COLS * 8] __attribute__((aligned(4)));
 
+static __always_inline uint32_t *draw(uint32_t *out, const uint8_t *s, uint32_t n, const uint8_t *glyphs, const uint32_t *px) {
+    while (n--) {
+        uint32_t bits = glyphs[*s++ * CELL_H];
+        *out++ = px[bits & 15];
+        *out++ = px[bits >> 4];
+    }
+    return out;
+}
 static const uint8_t *__not_in_flash_func(row)(uint32_t y) {
-    uint32_t *out = (uint32_t *)lines[y & 3];
-    const uint8_t *line = text[y / CELL_H], *glyphs = font_8x16 + y % CELL_H;
-    uint32_t under = y % CELL_H >= CELL_H - 2 ? cursor - y / CELL_H * COLS : COLS;
-    for (uint32_t x = 0; x < COLS; x++) {
-        uint32_t bits = x == under ? 0xff : glyphs[line[x] * CELL_H];
-        *out++ = pixels[bits & 15];
-        *out++ = pixels[bits >> 4];
+    uint32_t *line = (uint32_t *)lines[y & 3];
+    const uint8_t *glyphs = font_8x16 + y % CELL_H;
+    uint32_t r = y / CELL_H, at = cursor - r * COLS;
+    draw(line, text[r], COLS, glyphs, pixels[ST_CONSOLE]);
+    if (y % CELL_H >= CELL_H - 2 && at < COLS) line[at * 2] = line[at * 2 + 1] = pixels[ST_CONSOLE][15];
+    uint32_t rows = window_rows;
+    r -= (ROWS - rows) / 2;
+    if (r < rows) {
+        const uint8_t *s = window[r];
+        uint32_t *out = draw(line + (COLS - WINDOW_COLS), s, 1, glyphs, pixels[ST_FRAME]);
+        out = draw(out, s + 1, WINDOW_COLS - 2, glyphs, pixels[window_style[r]]);
+        draw(out, s + WINDOW_COLS - 1, 1, glyphs, pixels[ST_FRAME]);
     }
     return lines[y & 3];
+}
+
+/* ---- the window (code page 437) ---- */
+
+static void frame(uint32_t row, style_t style, char left, char fill, char right) {
+    window[row][0] = left;
+    memset(window[row] + 1, fill, WINDOW_COLS - 2);
+    window[row][WINDOW_COLS - 1] = right;
+    window_style[row] = style;
+}
+void window_open(uint32_t rows, const char *title) {
+    window_rows = 0;
+    if (!rows) return;
+    frame(0, ST_TITLE, '\xc9', '\xcd', '\xbb');
+    for (uint32_t r = 1; r < rows - 1; r++) frame(r, ST_NORMAL, '\xba', ' ', '\xba');
+    frame(rows - 1, ST_FRAME, '\xc8', '\xcd', '\xbc');
+    memcpy(window[0] + (WINDOW_COLS - strlen(title)) / 2, title, strlen(title));
+    window_rows = rows;
+}
+void window_line(uint32_t row, style_t style, const char *format, ...) {
+    char s[WINDOW_COLS - 2 + 1];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(s, sizeof s, format, args);
+    va_end(args);
+    if (n > WINDOW_COLS - 2) n = WINDOW_COLS - 2;
+    memset(s + n, ' ', sizeof s - n);
+    memcpy(window[row] + 1, s, WINDOW_COLS - 2);
+    window_style[row] = style;
 }
 
 /* ---- output ---- */
@@ -60,12 +107,16 @@ static void put(const char *s, int n) {
     }
     cursor = cy * COLS + (cx < COLS ? cx : COLS - 1);
 }
+static bool prompted;                           /* the line being typed is on the screen */
+static void out(const char *s, int n) {
+    put(s, n);
+    prompted = false;
+}
 
 /* ---- input ---- */
 
 static char typed[128];                         /* the line */
 static uint32_t n_typed;
-static bool prompted;
 static char ready[sizeof typed + 5];            /* "~C line~", for stdio's readers */
 static uint32_t ready_at, ready_end;
 
@@ -83,10 +134,10 @@ static const char keys[2][0x39 - 0x04 + 1] = {
 
 void terminal_poll(void) {
     if (ready_at < ready_end) return;           /* the last command waits */
-    if (!prompted && !cx) { put("> ", 2); prompted = true; }
+    if (!prompted && !cx) { put("> ", 2); put(typed, n_typed); prompted = true; }
     frank_input_poll();
     for (frank_key_t k; frank_input_key(&k);) {
-        if (!k.down) continue;
+        if (!k.down || ui_key(&k)) continue;
         char c = k.key == 0x58 ? '\n' :         /* the keypad's Enter */
                  k.key >= 0x04 && k.key <= 0x38 ? keys[(k.modifiers & 0x22) != 0][k.key - 0x04] : 0;
         if (c == '\n') {
@@ -110,19 +161,28 @@ void terminal_poll(void) {
 
 /* ---- the start ---- */
 
-static stdio_driver_t terminal = { .out_chars = put, .in_chars = take };
+static stdio_driver_t terminal = { .out_chars = out, .in_chars = take };
 
 void terminal_init(void) {
     memset(text, ' ', sizeof text);
-    for (uint32_t i = 0; i < 16; i++) pixels[i] = (i & 1) | (i & 2) << 7 | (i & 4) << 14 | (i & 8) << 21;
+    for (uint32_t i = 0; i < 16; i++)
+        for (uint32_t st = 0; st < STYLES; st++)    /* colours 2 * st, the background, and 2 * st + 1 */
+            pixels[st][i] = 0x02020202 * st + ((i & 1) | (i & 2) << 7 | (i & 4) << 14 | (i & 8) << 21);
     stdio_set_driver_enabled(&terminal, true);
 }
 
 static void core1(void) { frank_video_run(NULL); }
 
 void terminal_start(void) {
-    static uint8_t rgb[256][3];                 /* 0: black, 1: light grey */
-    memset(rgb[1], 0xc0, 3);
+    static const uint8_t rgb[256][3] = {
+        [2 * ST_CONSOLE] = { 0, 0, 0 },       { 0xc0, 0xc0, 0xc0 },
+        [2 * ST_NORMAL] = { 0, 0, 0xaa },     { 0xff, 0xff, 0xff },
+        [2 * ST_TITLE] = { 0, 0, 0xaa },      { 0xff, 0xff, 0x55 },
+        [2 * ST_PICKED] = { 0, 0xaa, 0 },     { 0, 0, 0 },
+        [2 * ST_FRAME] = { 0, 0, 0xaa },      { 0x55, 0xff, 0xff },
+        [2 * ST_DIM] = { 0, 0, 0xaa },        { 0xaa, 0xaa, 0xaa },
+        [2 * ST_WARNING] = { 0xaa, 0, 0 },    { 0xff, 0xff, 0xff },
+    };
     frank_video_init();
     if (frank_video_set_mode(COLS * 8, ROWS * CELL_H)) {
         frank_video_set_palette(rgb[0], 3);
