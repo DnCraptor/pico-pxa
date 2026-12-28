@@ -42,6 +42,42 @@ pico_sdk_init()
 
 add_subdirectory(${FRANK_SDK_DIR} frank-sdk)
 
+# version.txt: "MAJOR MINOR", as in murm386: "1 00" is v1.00
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS version.txt)
+file(READ version.txt VERSION)
+string(REGEX MATCH "([0-9]+) +([0-9]+)" _ "${VERSION}")
+set(VERSION_MAJOR "${CMAKE_MATCH_1}")
+set(VERSION_MINOR "${CMAKE_MATCH_2}")
+if(VERSION_MINOR MATCHES "^[0-9]$")
+    string(PREPEND VERSION_MINOR 0)
+endif()
+set(FIRMWARE_VERSION "v${VERSION_MAJOR}.${VERSION_MINOR}")
+
+# The image's name, as in murm386: m2p2-PXA-504MHz-1.65V-P168-v0.01. The clocks are the board
+# file's unless FRANK_CPU_MHZ, FRANK_VREG or FRANK_PSRAM_MHZ are given; at another CPU clock
+# murr takes 133 MHz for the PSRAM.
+file(READ ${FRANK_SDK_DIR}/boards/gen/boards.json BOARDS)
+string(JSON CPU_SPEED GET "${BOARDS}" ${FRANK_BOARD} clocks cpu_mhz)
+string(JSON PSRAM_SPEED GET "${BOARDS}" ${FRANK_BOARD} clocks psram_mhz)
+if(FRANK_CPU_MHZ AND NOT FRANK_CPU_MHZ EQUAL CPU_SPEED)
+    set(CPU_SPEED ${FRANK_CPU_MHZ})
+    set(PSRAM_SPEED 133)
+endif()
+if(FRANK_PSRAM_MHZ)
+    set(PSRAM_SPEED ${FRANK_PSRAM_MHZ})
+endif()
+string(TOLOWER ${FRANK_BOARD} BOARD_PREFIX)
+set(VREG "${FRANK_VREG}")
+if(NOT VREG)
+    file(STRINGS ${FRANK_SDK_DIR}/boards/gen/frank_${BOARD_PREFIX}.h VREG REGEX "define FRANK_VREG VREG_VOLTAGE_")
+endif()
+string(REGEX REPLACE ".*VOLTAGE_([0-9]+)_([0-9])0?([0-9]?)$" "\\1.\\2\\3" VOLTAGE "${VREG}")
+if(FRANK_BOARD STREQUAL "OP")
+    set(BOARD_PREFIX PC)        # Olimex PICO-PC, the board PC of murm386
+endif()
+set(BUILD_NAME "${BOARD_PREFIX}p2-PXA-${CPU_SPEED}MHz-${VOLTAGE}V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
+message(STATUS "Build name: ${BUILD_NAME}")
+
 set(SOURCES src/main.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
 set_source_files_properties(${SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
@@ -54,4 +90,13 @@ set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT
 set_source_files_properties(src/ce/coredll_tab.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 
 target_link_libraries(pico_pxa frank_storage hardware_exception)
+target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}")
+pico_set_program_version(pico_pxa ${FIRMWARE_VERSION})
 frank_firmware(pico_pxa NAME pico-pxa)
+
+# The finished image: bin/Release/<name>.uf2
+set(OUTPUT_DIR ${CMAKE_CURRENT_LIST_DIR}/bin/${CMAKE_BUILD_TYPE})
+add_custom_command(TARGET pico_pxa POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${OUTPUT_DIR}
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE_DIR:pico_pxa>/$<TARGET_FILE_BASE_NAME:pico_pxa>.uf2 ${OUTPUT_DIR}/${BUILD_NAME}.uf2
+    COMMENT "bin/${CMAKE_BUILD_TYPE}/${BUILD_NAME}.uf2" VERBATIM)

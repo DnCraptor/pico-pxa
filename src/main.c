@@ -17,10 +17,6 @@
 
 #include "ce.h"
 
-#ifndef PXA_VERSION
-#define PXA_VERSION "0.1"
-#endif
-
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 5 ---- */
 
 #define ARENA_BYTES (128 * 1024)
@@ -51,10 +47,10 @@ void plat_sleep(uint32_t ms) { sleep_ms(ms); }
 /* ARMv8-M has no "no access" for privileged code. So: regions over all that exists, the default
  * map off, and 0x00010000-0x01FFFFFF (and 0xFFFFC800) belong to none. */
 static void mpu_on(bool on) {
-    static const struct { uint32_t lo, hi, bits; } map[] = {    /* bits: XN 1, attribute index << 1 */
+    static const struct { uint32_t lo, hi, bits; } map[] = {    /* bits: XN 1, attribute index << 1, shareability << 3 */
         { 0x00000000, 0x00007fff, 0 },          /* boot ROM */
         { 0x10000000, 0x1fffffff, 0 },          /* flash, PSRAM, their uncached aliases */
-        { 0x20000000, 0x20081fff, 0 },          /* SRAM */
+        { 0x20000000, 0x20081fff, 3 << 3 },     /* SRAM: shareable, for the SDK's spin locks */
         { 0x40000000, 0x5fffffff, 1 | 1 << 1 }, /* peripherals */
         { 0xd0000000, 0xdfffffff, 1 | 1 << 1 }, /* SIO */
     };
@@ -64,7 +60,7 @@ static void mpu_on(bool on) {
         mpu_hw->mair[0] = 0x04ff;               /* 0: normal, write-back; 1: device */
         for (uint32_t i = 0; i < count_of(map); i++) {
             mpu_hw->rnr = i;
-            mpu_hw->rbar = map[i].lo | 1 << 1 | (map[i].bits & 1);      /* AP: read and write */
+            mpu_hw->rbar = map[i].lo | 1 << 1 | (map[i].bits & 0x19);   /* AP: read and write */
             mpu_hw->rlar = (map[i].hi & ~31u) | (map[i].bits & 6) | 1;
         }
         scb_hw->shcsr |= M33_SHCSR_MEMFAULTENA_BITS;

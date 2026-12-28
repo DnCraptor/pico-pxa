@@ -30,6 +30,12 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-Then `~C run hello.exe~` in the console runs a program from the SD card.
+The image is `bin/Release/m2p2-PXA-504MHz-1.65V-P168-v0.01.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version (from `version.txt`). Its console is the board's own USB port (CDC);
+`~C run hello.exe~` there runs a program from the SD card. For the speed on the board:
+
+```bash
+tools/cepe.py -o bench.exe tests/ce/bench.c
+```
 
 MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`.
