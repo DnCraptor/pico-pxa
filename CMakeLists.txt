@@ -40,6 +40,15 @@ project(pico_pxa C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 pico_sdk_init()
 
+# One image for HDMI and VGA where the board has both: the pins tell at the start which it is.
+# A name of its own: murr's cached default (hdmi) would win in a build directory made before.
+if(FRANK_BOARD_VGA_BASE STREQUAL "" OR FRANK_BOARD_VIDEO_BACKEND STREQUAL "")
+    set(VIDEO_DEFAULT hdmi)
+else()
+    set(VIDEO_DEFAULT auto)
+endif()
+set(PXA_VIDEO_OUT ${VIDEO_DEFAULT} CACHE STRING "Video output: auto, hdmi or vga")
+set(FRANK_VIDEO_OUT ${PXA_VIDEO_OUT} CACHE STRING "" FORCE)
 add_subdirectory(${FRANK_SDK_DIR} frank-sdk)
 
 # version.txt: "MAJOR MINOR", as in murm386: "1 00" is v1.00
@@ -53,8 +62,8 @@ if(VERSION_MINOR MATCHES "^[0-9]$")
 endif()
 set(FIRMWARE_VERSION "v${VERSION_MAJOR}.${VERSION_MINOR}")
 
-# The image's name, as in murm386: m2p2-PXA-504MHz-1.65V-P168-v0.01. The clocks are the board
-# file's unless FRANK_CPU_MHZ, FRANK_VREG or FRANK_PSRAM_MHZ are given; at another CPU clock
+# The image's name, as in murm386: m2p2p-PXA-504MHz-1.65V-P168-v0.01. "p2p": it needs PSRAM ("p2"
+# is for images that run without it as well). The clocks are the board file's unless FRANK_CPU_MHZ, FRANK_VREG or FRANK_PSRAM_MHZ are given; at another CPU clock
 # murr takes 133 MHz for the PSRAM.
 file(READ ${FRANK_SDK_DIR}/boards/gen/boards.json BOARDS)
 string(JSON CPU_SPEED GET "${BOARDS}" ${FRANK_BOARD} clocks cpu_mhz)
@@ -75,13 +84,16 @@ string(REGEX REPLACE ".*VOLTAGE_([0-9]+)_([0-9])0?([0-9]?)$" "\\1.\\2\\3" VOLTAG
 if(FRANK_BOARD STREQUAL "OP")
     set(BOARD_PREFIX PC)        # Olimex PICO-PC, the board PC of murm386
 endif()
-set(BUILD_NAME "${BOARD_PREFIX}p2-PXA-${CPU_SPEED}MHz-${VOLTAGE}V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
+set(BUILD_NAME "${BOARD_PREFIX}p2p-PXA-${CPU_SPEED}MHz-${VOLTAGE}V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
+if(FRANK_CONSOLE STREQUAL "uart")
+    string(APPEND BUILD_NAME "-UART")   # the USB port is for a keyboard then
+endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
+set(SOURCES src/main.c src/terminal.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
 set_source_files_properties(${SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
-target_include_directories(pico_pxa PRIVATE src/xlat src/ce)
+target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
 
 # The dispatcher in SRAM; the tables that only a miss looks at in PSRAM.
 set_source_files_properties(src/xlat/xlat_rt.S PROPERTIES COMPILE_DEFINITIONS "XLAT_ASM_SECTION=.time_critical.xlat_rt")
@@ -89,8 +101,9 @@ set(COLD "_COLD_BSS=__attribute__((section(\".psram_bss\")))")
 set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT${COLD}")
 set_source_files_properties(src/ce/coredll_tab.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 
-target_link_libraries(pico_pxa frank_storage hardware_exception)
-target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}")
+target_link_libraries(pico_pxa frank_storage frank_video frank_input hardware_exception)
+target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}"
+    FRANK_INPUT_NO_MOUSE=1)         # until there are windows; its pin on M2 may be the PSRAM's (GPIO0)
 pico_set_program_version(pico_pxa ${FIRMWARE_VERSION})
 frank_firmware(pico_pxa NAME pico-pxa)
 

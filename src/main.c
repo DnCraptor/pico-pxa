@@ -16,6 +16,7 @@
 #include "pico/stdlib.h"
 
 #include "ce.h"
+#include "terminal.h"
 
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 5 ---- */
 
@@ -169,8 +170,10 @@ static void cmd_run(const char *line) {
 }
 
 int main(void) {
+    terminal_init();
     frank_init("pico-pxa", PXA_VERSION);
     frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program");
+    terminal_start();
     FRESULT r = frank_sd_mount();
     if (r != FR_OK) printf("no SD card (%d)\n", r);
 
@@ -184,6 +187,7 @@ int main(void) {
         frank_crumb(1, n);
         frank_crumb_tick();
         frank_watchdog_feed();
+        terminal_poll();
         frank_console_poll(NULL, NULL);
         sleep_ms(1);
     }
