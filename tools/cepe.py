@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""pico-pxa: makes a Windows CE program (ARM PE) out of C sources, with arm-none-eabi-gcc.
+
+    tools/cepe.py -o hello.exe hello.c              linked at 0x00010000, no relocations (usual on CE)
+    tools/cepe.py -o hello.exe --reloc hello.c      with relocations: it can be loaded anywhere
+
+Whatever the sources leave undefined is imported from COREDLL.dll by ordinal (coredll_ord.h).
+apcs-gnu is the calling convention nearest to Microsoft's: 64-bit arguments start at any register.
+For tests: a program for a real device wants a real tool chain.
+SPDX-License-Identifier: MIT
+"""
+import argparse, os, re, struct, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CC = 'arm-none-eabi-'
+BASE = 0x10000
+
+LD = '''
+ENTRY(%(entry)s)
+SECTIONS {
+    __ImageBase = %(base)#x;
+    . = __ImageBase + 0x1000;
+    .text  : { *(.text .text.*) }
+    . = ALIGN(0x1000);
+    .rdata : { *(.rodata .rodata.*) . = ALIGN(4); __imports = .; . += %(import_bytes)d; }
+    . = ALIGN(0x1000);
+    .data  : { *(.iat) *(.data .data.*) . = ALIGN(4); LONG(0) }
+    .bss   : { *(.bss .bss.* COMMON) . = ALIGN(4); }
+    __end = .;
+    /DISCARD/ : { *(.ARM.*) *(.comment) *(.note*) }
+}
+'''
+
+
+def run(*a):
+    r = subprocess.run(a, stdout=subprocess.PIPE, text=True)
+    return r.stdout if not r.returncode else sys.exit(1)
+
+
+class Elf:
+    def __init__(self, name):
+        d = self.d = open(name, 'rb').read()
+        shoff, = struct.unpack_from('<I', d, 32)
+        n, stri = struct.unpack_from('<HH', d, 48)
+        self.sh = [struct.unpack_from('<10I', d, shoff + i * 40) for i in range(n)]
+        names = self.sh[stri][4]
+        self.name = [d[names + s[0]:].split(b'\0')[0].decode() for s in self.sh]
+        self.entry, = struct.unpack_from('<I', d, 24)
+        self.sym = {}
+        for s in self.sh:
+            if s[1] == 2:
+                strs = self.sh[s[6]][4]
+                for o in range(s[4], s[4] + s[5], 16):
+                    nm, v = struct.unpack_from('<II', d, o)
+                    self.sym[d[strs + nm:].split(b'\0')[0].decode()] = v
+
+    def section(self, name):
+        s = self.sh[self.name.index(name)]
+        return s[3], s[5], bytearray(self.d[s[4]:s[4] + s[5]]) if s[1] != 8 else bytearray()
+
+    def abs32(self):
+        """Addresses of all absolute words."""
+        out = set()
+        for i, s in enumerate(self.sh):
+            if s[1] == 9 and self.sh[s[7]][2] & 2:
+                for o in range(s[4], s[4] + s[5], 8):
+                    where, info = struct.unpack_from('<II', self.d, o)
+                    kind = info & 0xff
+                    if kind == 2:
+                        out.add(where)
+                    elif kind in (43, 44, 47, 48):
+                        sys.exit('MOVW/MOVT: not for ARMv5')
+        return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('-o', required=True)
+    p.add_argument('--reloc', action='store_true')
+    p.add_argument('--by-name', action='store_true', help='import by name, as cegcc does')
+    p.add_argument('--entry', default='WinMainCRTStartup')
+    p.add_argument('--cflags', default='')
+    p.add_argument('src', nargs='+')
+    a = p.parse_args()
+    ords = {m[2]: int(m[1]) for m in re.finditer(r'^ORD\((\d+), (\w+)\)', open(HERE + '/../src/ce/coredll_ord.h').read(), re.M)}
+    with tempfile.TemporaryDirectory() as t:
+        run(CC + 'gcc', '-marm', '-march=armv5te', '-mfloat-abi=soft', '-mabi=apcs-gnu', '-O2', '-Wall', '-fshort-wchar', '-ffreestanding',
+            '-fno-asynchronous-unwind-tables', '-nostdlib', '-r', *a.cflags.split(), *a.src, '-lgcc', '-o', t + '/a.o')
+        need = sorted(l.split()[-1] for l in run(CC + 'nm', '-u', t + '/a.o').splitlines())
+        bad = [n for n in need if n not in ords and not a.by_name]
+        if bad:
+            sys.exit('not in COREDLL.dll: ' + ' '.join(bad))
+        with open(t + '/i.S', 'w') as f:                # thunks as Microsoft's linker makes them
+            for n in need:
+                f.write(f' .section .text.thunk,"ax"\n .arm\n .global {n}\n .type {n},%function\n{n}: ldr ip,1f\n ldr pc,[ip]\n1: .word __imp_{n}\n')
+                f.write(f' .section .iat,"aw"\n .global __imp_{n}\n__imp_{n}: .word 0\n')
+            f.write(' .section .iat,"aw"\n .global __iat_end\n__iat_end: .word 0\n')
+        size = 40 + (len(need) + 1) * 4 + 16 + (sum(len(n) + 4 for n in need) if a.by_name else 0)
+        open(t + '/ld', 'w').write(LD % dict(entry=a.entry, base=BASE, import_bytes=size))
+        run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=gnu', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
+        e = Elf(t + '/a.elf')
+
+    text, rdata, data, bss = (e.section(s) for s in ('.text', '.rdata', '.data', '.bss'))
+    imp = e.sym['__imports']
+    iat = e.sym['__imp_' + need[0]] if need else e.sym['__iat_end']
+    b = bytearray(size)
+    names, strings = 40, 40 + (len(need) + 1) * 4
+    struct.pack_into('<5I', b, 0, imp + names - BASE, 0, 0, imp + strings - BASE, iat - BASE)
+    b[strings:strings + 12] = b'COREDLL.dll\0'
+    at = strings + 16
+    for i, n in enumerate(need):
+        if a.by_name:
+            v = imp + at - BASE
+            b[at + 2:at + 2 + len(n)] = n.encode()
+            at += (len(n) + 4) & ~1
+        else:
+            v = 0x80000000 | ords[n]
+        struct.pack_into('<I', b, names + i * 4, v)
+        assert e.sym['__imp_' + n] == iat + i * 4
+        struct.pack_into('<I', data[2], iat + i * 4 - data[0], v)
+    rdata[2][imp - rdata[0]:imp - rdata[0] + size] = b
+
+    secs = [(b'.text', text, 0x60000020), (b'.rdata', rdata, 0x40000040), (b'.data', (data[0], bss[0] + bss[1] - data[0], data[2]), 0xc0000040)]
+    dirs = [(0, 0)] * 16
+    dirs[1] = (imp - BASE, 40)
+    if a.reloc:
+        pages, r = {}, bytearray()
+        for w in sorted(e.abs32()):
+            pages.setdefault(w & ~0xfff, []).append(0x3000 | w & 0xfff)
+        for page, l in pages.items():
+            l += [0] * (len(l) & 1)
+            r += struct.pack('<II', page - BASE, 8 + len(l) * 2) + struct.pack('<%dH' % len(l), *l)
+        va = (bss[0] + bss[1] + 0xfff) & ~0xfff
+        secs.append((b'.reloc', (va, len(r), r), 0x42000040))
+        dirs[5] = (va - BASE, len(r))
+
+    out, off = bytearray(), 0x400
+    end = max(s[1][0] + s[1][1] for s in secs) - BASE
+    head = struct.pack('<4sHHIIIHH', b'PE\0\0', 0x1c0, len(secs), 0, 0, 0, 0xe0, 0x102 | (0 if a.reloc else 1))
+    head += struct.pack('<HBB9I', 0x10b, 7, 10, len(text[2]), 0, bss[1], e.entry - BASE, 0x1000, rdata[0] - BASE, BASE, 0x1000, 0x200)
+    head += struct.pack('<6HIIIIHH6I', 4, 20, 0, 0, 4, 20, 0, (end + 0xfff) & ~0xfff, 0x400, 0, 9, 0, 0x10000, 0x1000, 0x100000, 0x1000, 0, 16)
+    head += b''.join(struct.pack('<II', *d) for d in dirs)
+    for name, (va, vs, raw), flags in secs:
+        raw = bytes(raw) + bytes(-len(raw) % 0x200)
+        head += struct.pack('<8sIIIIIIHHI', name, vs, va - BASE, len(raw), off + len(out), 0, 0, 0, 0, flags)
+        out += raw
+    mz = b'MZ' + bytes(58) + struct.pack('<I', 0x80) + bytes(64)
+    open(a.o, 'wb').write((mz + head).ljust(0x400, b'\0') + out)
+
+
+main()

@@ -1,35 +1,50 @@
 #!/bin/bash
-# pico-pxa: the translator against qemu's PXA255.
+# pico-pxa: the translator against qemu's PXA255, and CE programs on the native API.
 #   tests/run.sh [SEEDS]     random instruction tests with that many seeds (default 20)
 #   ARENA_KB=24 tests/run.sh           a small arena: many flushes
 #   DEFS=-DTRAP_HIST tests/run.sh      also says which instructions are interpreted, and how often
+#   tests/run.sh exe FILE              runs a CE program (ARM), whatever it needs
+#   tests/run.sh sweep FILE            translates all of a program of Microsoft's compiler, runs nothing
 # Needs gcc-arm-none-eabi, newlib, qemu-user and qemu-system-arm.
 # SPDX-License-Identifier: MIT
 set -e -o pipefail
+MODE=; case "$1" in exe|sweep) MODE=$1; FILE=$(realpath "$2");; esac
 cd "$(dirname "$0")"
 SEEDS=${1:-20}; CASES=${CASES:-400}
 B=${BUILD:-../build-tests}
 mkdir -p "$B"
 G="arm-none-eabi-gcc -marm -march=armv5te -mfloat-abi=soft --specs=rdimon.specs -O2 -Wall"
-M="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=softfp -O2 -g -Wall -Wextra -ffreestanding -fno-tree-loop-distribute-patterns -nostartfiles"
+M="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=softfp -O2 -g -Wall -Wextra -nostartfiles"
 LOW=-Wl,-Ttext-segment=0x10000,--build-id=none        # a fixed EXE: 0x00010000
 HIGH=-Wl,-Ttext-segment=0x80100000,--build-id=none    # relocated: guest address = host address
-SMALL=${ARENA_KB:-160}
 
-$M -DARENA_KB="$SMALL" ${DEFS:-} -I../src/xlat -T m33/link.ld m33/start.S m33/main.c ../src/xlat/{xlat.c,xlat_interp.c,xlat_rt.S} -o "$B/xlat.elf" -lgcc
+X="../src/xlat/xlat.c ../src/xlat/xlat_interp.c ../src/xlat/xlat_rt.S m33/start.S m33/host.c"
+I="-I../src/xlat -I../src/ce -Im33 -DARENA_KB=${ARENA_KB:-160} ${DEFS:-}"
+build_elf() { $M $I -T m33/link.ld m33/elf.c $X -o "$B/xlat.elf" -lc -lgcc; }
+build_ce() { $M $I $2 -T m33/link.ld m33/ce.c $X ../src/ce/*.c -o "$B/$1.elf" -lm -lc -lgcc; }
 
-m33() { qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0 \
-        -semihosting-config enable=on,target=native,arg=xlat,arg="$1" -kernel "$B/xlat.elf"; }
+m33() { # program argument
+    qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0 \
+        -semihosting-config enable=on,target=native,arg=x,arg="$2" -kernel "$B/$1.elf"; }
+case $MODE in
+exe) build_ce ce; m33 ce "$FILE"; exit;;
+sweep) build_ce sweep -DXLAT_SWEEP; m33 sweep "$FILE"; exit;;
+esac
+build_elf & P1=$!
+build_ce ce & P2=$!
+wait $P1; wait $P2
+
 pxa() { qemu-arm -cpu pxa255 "$1"; }
+verdict() { # name expected
+    if diff -q "$2" "$B/$1.got" > /dev/null; then echo "ok   $1  $(grep '^\[xlat\]' "$B/$1.out")"
+    else echo "FAIL $1"; diff "$2" "$B/$1.got" | head -${LINES_SHOWN:-6}; return 1; fi
+}
 check() { # name [the name of the one whose output is expected]
     [ -n "$2" ] || pxa "$B/$1.elf" > "$B/$1.want" 2>/dev/null
-    [ -z "$2" ] || cp "$B/$2.want" "$B/$1.want"
-    timeout 120 bash -c "m33 '$B/$1.elf'" > "$B/$1.out" 2>&1 || true
+    timeout 120 bash -c "m33 xlat '$B/$1.elf'" > "$B/$1.out" 2>&1 || true
     grep -v '^\[xlat\]' "$B/$1.out" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$B/$1.got"
-    if diff -q "$B/$1.want" "$B/$1.got" > /dev/null; then echo "ok   $1  $(grep '^\[xlat\]' "$B/$1.out")"
-    else echo "FAIL $1"; diff "$B/$1.want" "$B/$1.got" | head -${LINES_SHOWN:-6}; return 1; fi
+    verdict $1 "$B/${2:-$1}.want"
 }
-
 one_prog() { # both, in turn: the second is compared with the first one's output
     local at L ref bad=0
     for at in low high; do
@@ -46,6 +61,14 @@ one_seed() {
     $G $L guest/random_main.c guest/random_rt.S "$B/r$s.S" -o "$B/r$s-$at.elf"
     check "r$s-$at"
 }
-export -f m33 pxa check one_prog one_seed
+one_ce() { # a CE program (PE), against a text checked by hand
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:2}" ce/hello.c || { echo "FAIL $1"; return 1; }
+    timeout 60 bash -c "m33 ce '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
+    grep -v '^\[xlat\]\|^\[ce\] at' "$B/$1.out" | sed -e 's/instance [0-9a-f]*/instance X/' \
+        -e 's/(.*) is not there/(...) is not there/' -e '/^$/d' > "$B/$1.got"
+    verdict $1 ce/hello.want
+}
+export -f m33 pxa verdict check one_prog one_seed one_ce
 export B G LOW HIGH CASES
-{ echo one_prog; seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'
+{ echo one_prog; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+  seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

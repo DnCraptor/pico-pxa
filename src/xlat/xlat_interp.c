@@ -217,6 +217,8 @@ static void hset(const host_t *h, uint32_t r, uint32_t v) {
 }
 static bool in_low(uint32_t a) { return a - xlat_low.lo < xlat_low.size; }
 
+static bool in_kdata(uint32_t a) { return xlat_kdata && a - XLAT_KDATA < XLAT_KDATA_SIZE - 64; }
+
 static uint32_t load(uint32_t a, uint32_t size, bool sign) {
     if (size == 0) { uint8_t v = *XLAT_PTR(volatile uint8_t, a); return sign ? (uint32_t)(int8_t)v : v; }
     if (size == 1) { uint16_t v = *XLAT_PTR(volatile uint16_t, a); return sign ? (uint32_t)(int16_t)v : v; }
@@ -286,7 +288,9 @@ bool xlat_low_fault(uint32_t *frame, uint32_t *r4_11, uint32_t exc_return) {
             if (a >> 5 & 1) { wb_reg = rn; wb = db ? base - n : base + n; }
         } else return false;
     }
-    if (!in_low(addr) || wb_reg == 13) return false;
+    bool kdata = in_kdata(addr);
+    if (!(in_low(addr) || kdata) || wb_reg == 13) return false;
+    if (kdata) addr += xlat_kdata - XLAT_KDATA;
 
     if (list) {
         for (uint32_t r = 0, p = addr; r < 15; r++) if (list >> r & 1) {
@@ -310,6 +314,6 @@ bool xlat_low_fault(uint32_t *frame, uint32_t *r4_11, uint32_t exc_return) {
         frame[7] = (xpsr & ~0x0600fc00u) | (it & 0xfc) << 8 | (it & 3) << 25;
     }
     xlat_stats.low_traps++;
-    xlat_promote(pc);
+    if (!kdata) xlat_promote(pc);
     return true;
 }

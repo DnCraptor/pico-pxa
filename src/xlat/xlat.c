@@ -38,6 +38,8 @@ static uint32_t n_checks;
 xlat_stats_t xlat_stats;
 bool (*xlat_trap_hook)(xlat_regs_t *r, uint32_t insn);
 xlat_low_t xlat_low;
+uint32_t xlat_kdata;
+uint32_t (*xlat_kernel_hook)(uint32_t guest);
 
 static uint16_t *arena, *arena_end, *arena_p;
 static uint32_t native_lo, native_hi;
@@ -203,6 +205,9 @@ static void trap(tr_t *t, uint32_t insn) {
     drop_u(t);
     uint32_t n = e->n;
     if (e->p + 9 > e->end) { e->full = true; return; }
+#ifdef XLAT_SWEEP
+    xlat_sweep_trap(insn);
+#endif
     uint32_t pad = ((uintptr_t)e->p & 2) ? 2 : 0;
     uint32_t off = 8 + pad - (((uint32_t)(uintptr_t)e->p + 4) & ~3u) + (uint32_t)(uintptr_t)e->p;
     e_addw(e, false, T, 15, off);
@@ -384,7 +389,7 @@ static void low_fix(tr_t *t, uint32_t s) {
 
 /* An access through a constant: the host address, if it is worth one. */
 static bool const_addr(uint32_t a, uint32_t *host) {
-    *host = xlat_map(a);
+    *host = a - XLAT_KDATA < XLAT_KDATA_SIZE && xlat_kdata ? a - XLAT_KDATA + xlat_kdata : xlat_map(a);
     return *host != a;
 }
 
@@ -996,9 +1001,10 @@ static uint32_t resolve(uint32_t g) {
     uint32_t h = find(g);
     if (h) return h;
     if (n_l2 > L2_SIZE - 2 * MAX_INSNS || n_regions == MAX_REGIONS || arena_end - arena_p < 512) xlat_flush();
-    if (is_native(g)) {                                 /* an API function: a gate, one for each */
+    uint32_t fn = is_native(g) ? g : g - XLAT_KCALL < XLAT_KCALL_SIZE && xlat_kernel_hook ? xlat_kernel_hook(g) : 0;
+    if (fn) {                                           /* an API function: a gate, one for each */
         t32_t e = { arena_p, arena_end, 0, false, true, false };
-        e_mov32(&e, T, g | 1);
+        e_mov32(&e, T, fn | 1);
         e_b(&e, CODE(xlat_native));
         h = (uint32_t)(uintptr_t)arena_p;
         arena_p = e.p;
@@ -1021,6 +1027,15 @@ static uint32_t resolve(uint32_t g) {
     arena_p = tr.e.p;
     return (uint32_t)(uintptr_t)tr.host[0];
 }
+
+#ifdef XLAT_SWEEP
+/* tests/m33/ce.c translates a whole program without running it. Says what is in the region. */
+uint32_t xlat_sweep(uint32_t g, const uint32_t **gpc) {
+    resolve(g);
+    *gpc = tr.gpc;
+    return tr.n;
+}
+#endif
 
 /* From xlat_dispatch: the guest address is not in the first table. */
 uint32_t xlat_miss_c(uint32_t g) {

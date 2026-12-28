@@ -125,6 +125,7 @@ func xlat_leave
 func xlat_run
     push    {r4-r11, lr}
     sub     sp, #4
+    vpush   {s16-s31}
     bic     r1, r1, #7
     msr     psp, r1
     mrs     r3, control
@@ -134,10 +135,13 @@ func xlat_run
     push    {r0, r1}                /* fn for xlat_call, and a word to keep sp a multiple of 8 */
     ldmia   r2, {r0-r3}
     bl      xlat_call
+/* void xlat_exit(code): the main stack is as xlat_run left it, all else is on the thread's */
+func xlat_exit
     mrs     r3, control
     bic     r3, r3, #2
     msr     control, r3
     isb
+    vpop    {s16-s31}
     add     sp, #4
     pop     {r4-r11, pc}
 
