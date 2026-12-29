@@ -8,7 +8,6 @@
 #include <stdio.h>
 
 #include "frank/input.h"
-#include "frank/platform.h"
 #include "pico/stdlib.h"
 
 #include "gwe.h"
@@ -156,7 +155,10 @@ void input_mouse(void) {
         buttons = now;
         dx = scaled(&left.x, dx, MOUSE_SLOWER);
         dy = scaled(&left.y, -dy, MOUSE_SLOWER);        /* murr has it upwards */
-        ce_input_mouse(dx, dy, FRANK_USB_HOST ? wheel : -wheel, buttons | emulated);     /* at PS/2 towards the user is positive */
+#if PS2_WHEEL_REVERSED && !FRANK_USB_HOST       /* a murr where towards the user is + with a PS/2 mouse */
+        wheel = -wheel;
+#endif
+        ce_input_mouse(dx, dy, wheel, buttons | emulated);
     }
     emulate();
 }
@@ -166,16 +168,8 @@ void input_mouse(void) {
 #if defined(FRANK_HAS_PS2) && !FRANK_NO_PS2
 #include "ps2.h"
 
-bool murr_ps2_init(PIO pio, uint kbd, uint mouse);
 bool murr_ps2_mouse_init_device(void);
 
-/* A mouse's pin may be the PSRAM's chip select (GPIO0 on M2): then the keyboard only, as if the
- * board had no other port */
-bool ps2_init(PIO pio, uint kbd, uint mouse) {
-    uint cs = frank_psram_cs();
-    if (cs == mouse || cs == mouse + 1) mouse = kbd;
-    return murr_ps2_init(pio, kbd, mouse);
-}
 bool ps2_mouse_init_device(void) {
     bool there = murr_ps2_mouse_init_device();
     printf("PS/2 mouse: %s\n", there ? "yes" : "no");
