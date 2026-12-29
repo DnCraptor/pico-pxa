@@ -39,8 +39,8 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.70.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.70 to v0.71 for a small
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.71.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.71 to v0.72 for a small
 one, to v0.80 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,

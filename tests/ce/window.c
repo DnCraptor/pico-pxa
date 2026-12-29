@@ -337,9 +337,10 @@ static void gapi(void) {
     void (*what)(GXDP *) = GetProcAddressW(gx, L"?GXGetDisplayProperties@@YA?AUGXDisplayProperties@@XZ");
     line(L"gx.dll", open && begin && end && close && what && !GetProcAddressW(gx, L"no such name") && !LoadLibraryW(L"nothing.dll"));
     if (bad) return;
-    HWND h = make(WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(0), GetSystemMetrics(1), 0);
+    HWND h = make(WS_POPUP, 0, 0, GetSystemMetrics(0), GetSystemMetrics(1), 0);
+    open(h, 1);                                 /* ScummVM shows its window after that */
+    ShowWindow(h, 5);
     pump();
-    open(h, 1);
     GXDP p;
     what(&p);
     unsigned short *s = begin();
@@ -347,8 +348,6 @@ static void gapi(void) {
     end();
     line(L"a pixel with GAPI", p.w == (DWORD)GetSystemMetrics(0) && p.h == (DWORD)GetSystemMetrics(1) && p.x == 2 && p.bpp == 16 && p.format & 0x80 && near_to(at(9, 7), RGB(255, 0, 255)));
     /* The pointer's shapes are for run.sh: such a game has its own arrow, a window over it has not */
-    SetCursorPos(50, 50);
-    pump();
     NKDbgPrintfW(L"over GAPI\r\n");
     SetCursorPos(52, 50);
     pump();

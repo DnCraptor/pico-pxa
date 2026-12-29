@@ -124,6 +124,12 @@ void gwe_painter(u32 h) {
     painter = h;
     pointer_over(h ? window_at(gwe_mouse.x, gwe_mouse.y) : NULL);
 }
+static void pointer_again(void) {               /* the windows have changed under it: a game's may come after GXOpenDisplay */
+    static u32 looked;
+    if (!painter || looked == layout) return;
+    looked = layout;
+    pointer_over(window_at(gwe_mouse.x, gwe_mouse.y));
+}
 
 static void event(event_t e) {
     e.time = plat_ticks();
@@ -394,6 +400,7 @@ static bool next(queue_t *q, msg_t *m, const filter_t *f, bool remove) {
     serve(q);
     distribute();
     caret_blink();
+    pointer_again();
     for (u32 i = 0; i < q->posted.n; i++) if (wanted(f, q->posted.m[i].hwnd, q->posted.m[i].message)) {
         *m = q->posted.m[i];
         if (remove) take_out(&q->posted, i);
