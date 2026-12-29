@@ -20,7 +20,7 @@ if [ "$MODE" = pxa ]; then
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
     exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c
-    exe dialog --rc ce/dialog.rc ce/dialog.c
+    exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -125,6 +125,10 @@ one_dialog() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" --rc ce/dialog.rc ce/dialog.c && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
+one_common() { # name harness [--reloc]: with a card, for the dialogs that ask for a file
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" --rc ce/common.rc ce/common.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/$1.out" && grep -q 'to write over: ok' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
 one_wave() { # name harness [--reloc]: what it says itself, and what was heard
     rm -f "$B/$1.exe.wav"; touch "$B/$1.exe.wav"
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/wave.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
@@ -143,12 +147,13 @@ one_fault() { # the program ends, its file is closed, and the next one runs
     if grep '^the last\|^exit' "$B/fault.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/fault.got"; then echo "ok   fault  $(grep -c '^fault: ' "$B/fault.out") faults"
     else echo "FAIL fault"; cat "$B/fault.got" "$B/fault.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_wave
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_common one_wave
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
   echo one_dialog dialog ce; echo one_dialog dialog-hard hard; echo one_dialog dialog-hard-moved hard --reloc
+  echo one_common common ce; echo one_common common-hard hard; echo one_common common-hard-moved hard --reloc
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

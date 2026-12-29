@@ -76,6 +76,7 @@ func xlat_native
     ldr.w   r12, [r12]
     cmp.w   r12, #0
     bne     1f
+func xlat_native_done               /* longjmp() comes here too */
 2:  vmov    r12, s22
     b.w     xlat_dispatch
 1:  push    {r0, r1}                /* another thread's turn */

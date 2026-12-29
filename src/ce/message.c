@@ -9,7 +9,7 @@
  */
 #include <string.h>
 
-#include "control.h"
+#include "common.h"
 
 typedef uint32_t u32;
 
@@ -241,6 +241,7 @@ static void distribute(void) {
         __asm__ volatile("dmb" ::: "memory");
         tail++;
         window_t *w = !e.mouse || e.wheel ? key_window() : capture ? capture : window_at(e.x, e.y);
+        if (e.mouse && !e.wheel && shell_bar && shell_mouse(w == shell_bar, e.vk, e.down, e.x, e.y)) { if (e.vk) keys[e.vk] = e.down ? 0x80 : 0; pointer_over(w); continue; }
         queue_t *q = w && w->thread ? queue_of(w->thread) : NULL;
         if (!q) {                               /* nobody's; but it is up or down from now on */
             if (e.vk) keys[e.vk] = e.down ? 0x80 : 0;

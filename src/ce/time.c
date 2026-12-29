@@ -105,6 +105,8 @@ u32 ce_FileTimeToSystemTime(u32 from, u32 to) {
 }
 u32 ce_FileTimeToLocalFileTime(u32 from, u32 to) { memmove(G(void, to), G(void, from), 8); return 1; }
 u32 ce_LocalFileTimeToFileTime(u32 from, u32 to) { return ce_FileTimeToLocalFileTime(from, to); }
+u32 ce_QueryPerformanceFrequency(u32 to) { *G(uint64_t, to) = 1000; return 1; }
+u32 ce_QueryPerformanceCounter(u32 to) { *G(uint64_t, to) = plat_ticks(); return 1; }
 int ce_CompareFileTime(u32 a, u32 b) {
     uint64_t x, y;
     memcpy(&x, G(void, a), 8);

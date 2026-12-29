@@ -84,7 +84,7 @@ static void drop_down(u32 h) {
     int32_t wide = w->rc.r - w->rc.l, x = w->rc.l;
     if (c->width > wide) wide = c->width;
     if (x + wide > gdi_screen.w) x = gdi_screen.w - wide;
-    ce_SetWindowPos(c->list, ~0u, x < 0 ? 0 : x, up ? w->rc.t - high - 2 : w->rc.b, wide, high + 2, 0x10);  /* HWND_TOPMOST, NOACTIVATE */
+    ce_SetWindowPos(c->list, ~0u, x < 0 ? 0 : x, up ? w->rc.t - high - 2 : w->rc.b, wide, high + 2, SWP_NOACTIVATE);  /* HWND_TOPMOST */
     if (c->was >= 0) gwe_send(c->list, LB_SETTOPINDEX, (u32)c->was, 0);
     c->down = true;
     ce_ShowWindow(c->list, 8);

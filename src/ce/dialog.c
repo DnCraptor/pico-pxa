@@ -231,31 +231,46 @@ static void base_units(u32 font, dlg_t *d) {
     d->by = gdi_text_height(gdi_dc(hdc));
     ce_ReleaseDC(0, hdc);
 }
-static u32 create(u32 instance, const uint16_t *t, u32 owner, u32 proc, u32 param, bool modal) {
-    static const WCHAR *const classes[6] = { u"BUTTON", u"EDIT", u"STATIC", u"LISTBOX", u"SCROLLBAR", u"COMBOBOX" };
-    if (!t || !gwe_start()) return 0;
+typedef struct { bool extended; u32 style, ex, n, class, title, font; dlg_t units; rect_t r; } head_t;
+static const uint16_t *read_head(const uint16_t *t, head_t *k) {                /* where the controls begin */
     bool extended = t[1] == 0xffff;             /* a DLGTEMPLATEEX */
-    u32 style = extended ? t[6] | (u32)t[7] << 16 : t[0] | (u32)t[1] << 16, ex = extended ? t[4] | (u32)t[5] << 16 : t[2] | (u32)t[3] << 16;
+    *k = (head_t){ .extended = extended, .style = extended ? t[6] | (u32)t[7] << 16 : t[0] | (u32)t[1] << 16, .ex = extended ? t[4] | (u32)t[5] << 16 : t[2] | (u32)t[3] << 16 };
     const uint16_t *p = t + (extended ? 8 : 4);
-    u32 n = *p++, menu, class, title;
+    u32 menu;
+    k->n = *p++;
     const int16_t *at = (const int16_t *)p;
     p = name_at(p + 4, &menu);                  /* CE has no menu bars */
-    p = name_at(p, &class);
-    if (*G(const uint16_t, class) == 0xffff) class = G(const uint16_t, class)[1];
-    else if (!*G(const uint16_t, class)) class = P(u"#32770");
-    p = name_at(p, &title);
-
-    dlg_t units;
-    u32 font = 0;
-    if (style & DS_SETFONT) {
+    p = name_at(p, &k->class);
+    if (*G(const uint16_t, k->class) == 0xffff) k->class = G(const uint16_t, k->class)[1];
+    else if (!*G(const uint16_t, k->class)) k->class = P(u"#32770");
+    p = name_at(p, &k->title);
+    if (k->style & DS_SETFONT) {
         logfont_t f = { .height = -(int32_t)((p[0] * 96u + 36) / 72), .weight = extended ? p[1] : 400, .italic = extended ? (uint8_t)p[2] : 0 };
         p += extended ? 3 : 1;
         for (u32 i = 0; i < 31 && p[i]; i++) f.face[i] = p[i];
         while (*p++) { }
-        font = ce_CreateFontIndirectW(P(&f));
+        k->font = ce_CreateFontIndirectW(P(&f));
     }
-    base_units(font, &units);
-    rect_t r = scaled_rect(at[0] == INT16_MIN ? 0 : at[0], at[1] == INT16_MIN ? 0 : at[1], at[2], at[3], &units);
+    base_units(k->font, &k->units);
+    k->r = scaled_rect(at[0] == INT16_MIN ? 0 : at[0], at[1] == INT16_MIN ? 0 : at[1], at[2], at[3], &k->units);
+    return p;
+}
+point_t dialog_size(const uint16_t *t) {
+    head_t k;
+    read_head(t, &k);
+    if (k.font) ce_DeleteObject(k.font);
+    return (point_t){ k.r.r - k.r.l, k.r.b - k.r.t };
+}
+static u32 create(u32 instance, const uint16_t *t, u32 owner, u32 proc, u32 param, bool modal, bool page) {
+    static const WCHAR *const classes[6] = { u"BUTTON", u"EDIT", u"STATIC", u"LISTBOX", u"SCROLLBAR", u"COMBOBOX" };
+    if (!t || !gwe_start()) return 0;
+    head_t k;
+    const uint16_t *p = read_head(t, &k);
+    const bool extended = k.extended;
+    const dlg_t units = k.units;
+    u32 style = k.style, ex = k.ex, n = k.n, class = k.class, font = k.font;
+    rect_t r = k.r;
+    if (page) { style = (style & ~(u32)(WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_MODALFRAME | WS_VISIBLE)) | WS_CHILD | DS_CONTROL; r = rect_moved(&r, -r.l, -r.t); }
     if (style & DS_MODALFRAME) ex |= WS_EX_DLGMODALFRAME;
     if (style & DS_CONTROL) { ex |= WS_EX_CONTROLPARENT; style &= ~(u32)(WS_CAPTION | WS_SYSMENU); }
     bool child = style & WS_CHILD;
@@ -268,7 +283,7 @@ static u32 create(u32 instance, const uint16_t *t, u32 owner, u32 proc, u32 para
         r = rect_moved(&r, r.r > s.r ? s.r - r.r : 0, r.b > s.b ? s.b - r.b : 0);               /* all of it to be seen */
         r = rect_moved(&r, r.l < 0 ? -r.l : 0, r.t < 0 ? -r.t : 0);
     }
-    u32 boss = modal ? disabled(owner) : 0, h = begin(owner, instance, class, title, style, ex, &r, proc);
+    u32 boss = modal ? disabled(owner) : 0, h = begin(owner, instance, class, k.title, style, ex, &r, proc);
     dlg_t *d = state(h);
     if (!d) { if (font) ce_DeleteObject(font); if (boss) ce_EnableWindow(boss, 1); return 0; }
     d->font = font;
@@ -280,6 +295,7 @@ static u32 create(u32 instance, const uint16_t *t, u32 owner, u32 proc, u32 para
     for (; n--; ) {
         p = (const uint16_t *)((P(p) + 3) & ~3u);
         u32 id, name, data = 0;
+        const int16_t *at;
         if (extended) { ex = p[2] | (u32)p[3] << 16; style = p[4] | (u32)p[5] << 16; p += 6; } else { style = p[0] | (u32)p[1] << 16; ex = p[2] | (u32)p[3] << 16; p += 4; }
         at = (const int16_t *)p;
         id = extended ? p[4] | (u32)p[5] << 16 : p[4];
@@ -302,15 +318,26 @@ static u32 create(u32 instance, const uint16_t *t, u32 owner, u32 proc, u32 para
 }
 u32 ce_CreateDialogIndirectParamW(u32 instance, u32 template, u32 owner, u32 proc, u32 param) {
     const uint16_t *t = G(const uint16_t, template);
-    u32 h = create(instance, t, owner, proc, param, false);
+    u32 h = create(instance, t, owner, proc, param, false, false);
     if (h && (t[1] == 0xffff ? t[7] : t[1]) & (WS_VISIBLE >> 16)) { ce_ShowWindow(h, 5); if (window_of(h)) ce_UpdateWindow(h); }
     return h && window_of(h) ? h : 0;
 }
 u32 ce_DialogBoxIndirectParamW(u32 instance, u32 template, u32 owner, u32 proc, u32 param) {
     if (owner && !window_of(owner)) return 0;
-    u32 h = create(instance, G(const uint16_t, template), owner, proc, param, true);
+    u32 h = create(instance, G(const uint16_t, template), owner, proc, param, true, false);
     return h ? run(h) : ~0u;
 }
+u32 dialog_page(u32 instance, const uint16_t *t, u32 parent, u32 proc, u32 param) { return create(instance, t, parent, proc, param, false, true); }
+u32 dialog_new(u32 owner, u32 instance, u32 title, u32 style, u32 ex, const rect_t *r, u32 proc, bool modal) {
+    u32 boss = modal ? disabled(owner) : 0, h = begin(owner, instance, P(u"#32770"), title, style, ex, r, proc);
+    dlg_t *d = state(h);
+    if (!d) { if (boss) ce_EnableWindow(boss, 1); return 0; }
+    d->modal = modal;
+    d->boss = boss;
+    return h;
+}
+u32 dialog_add(u32 h, u32 class, u32 title, u32 style, const rect_t *r, u32 id) { return add(h, 0, class, title, style, 0, r, id, 0); }
+u32 dialog_start(u32 h, u32 param, bool modal) { started(h, param); return modal ? run(h) : state(h) ? h : 0; }
 u32 ce_GetDialogBaseUnits(void) { return two_words(6, 13); }
 u32 ce_MapDialogRect(u32 h, u32 rect) {
     const dlg_t *d = state(h);

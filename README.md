@@ -2,12 +2,12 @@
 
 Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulating the board:
 the program's own code is translated from ARMv5TE to Thumb-2 as it runs, and the API it calls is
-native code. So far: threads, files, a registry, windows, dialogs, menus, the standard controls, drawing, GAPI and
-sound; no common controls (commctrl), command bars or AYGSHELL yet.
+native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
+(commctrl), command bars, a Pocket PC's shell (AYGSHELL), drawing, GAPI and sound; no network, no DLLs of a program's own yet.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
-- `src/xlat`: the translator. `src/ce`: the PE loader and COREDLL. `src/main.c`: the firmware
+- `src/xlat`: the translator. `src/ce`: the PE loader and COREDLL, commctrl, AYGSHELL. `src/main.c`: the firmware
 
 Tests, on a PC (gcc-arm-none-eabi, newlib, qemu-user, qemu-system-arm, binutils-mingw-w64-x86-64; FatFs is in the submodule):
 
@@ -39,9 +39,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.71.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.71 to v0.72 for a small
-one, to v0.80 for a large one, to v1.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.80.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.80 to v0.81 for a small
+one, to v0.90 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -75,6 +75,7 @@ The same console is on the board's own USB port (CDC), where a command is `~C ru
 `-DFRANK_CONSOLE=uart` it is on the UART and the USB port takes a keyboard, a mouse or a stick (`1:/`), so
 Win+F10 is not there. `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only.
 
-MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`; the font 8x16, the
+MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`, and with
+`commctrl_ord.h` and `aygshell_ord.h` numbers from RetDec, see `LICENSES/retdec.txt`; the font 8x16, the
 regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`; the small font (`src/ce/font_small.c`)
 is made from DejaVu Sans, see `LICENSES/dejavu.txt`.

@@ -1,0 +1,25 @@
+/* pico-pxa: the numbers that common.c and common.rc share. SPDX-License-Identifier: MIT */
+#define IDR_MENU 1
+#define IDR_BAR 2
+#define IDR_KEYS 3
+#define IDD_NAMES 11
+#define IDD_COLOURS 12
+#define IDS_FILE 21
+#define IDS_VIEW 22
+#define CM_NEW 201
+#define CM_OPEN 202
+#define CM_SHEET 203
+#define CM_EXIT 204
+#define CM_LIST 211
+#define CM_TREE 212
+#define CM_DATES 213
+#define CM_REST 214
+#define CM_BOLD 221
+#define ID_NAME 101
+#define ID_AGE 102
+#define ID_SPIN 103
+#define ID_LIKE 104
+#define ID_RED 105
+#define ID_GREEN 106
+#define ID_BLUE 107
+#define ID_LEVEL 108

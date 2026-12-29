@@ -18,6 +18,13 @@ uint32_t ce_GetFileSize(uint32_t h, uint32_t high);
 uint32_t ce_DeleteFileW(uint32_t name);
 uint32_t ce_MoveFileW(uint32_t from, uint32_t to);
 uint32_t ce_CloseHandle(uint32_t h);
+bool ce_name_fits(const WCHAR *pattern, const WCHAR *name);     /* with * and ? */
+typedef struct { uint16_t year, month, weekday, day, hour, minute, second, ms; } date_t;         /* a SYSTEMTIME; Sunday is 0 */
+void ce_GetLocalTime(uint32_t to);
+uint32_t ce_SystemTimeToFileTime(uint32_t from, uint32_t to);
+uint32_t ce_FileTimeToSystemTime(uint32_t from, uint32_t to);
+uint32_t ce_GetDateFormatW(uint32_t locale, uint32_t flags, uint32_t from, uint32_t format, uint32_t to, uint32_t cap);
+uint32_t ce_GetTimeFormatW(uint32_t locale, uint32_t flags, uint32_t from, uint32_t format, uint32_t to, uint32_t cap);
 uint32_t ce_MultiByteToWideChar(uint32_t cp, uint32_t flags, uint32_t s, int n, uint32_t to, int cap);
 
 #endif

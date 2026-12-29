@@ -13,24 +13,30 @@
 
 #define ORD(n, name) extern void ce_##name(void) __attribute__((weak));
 #include "coredll_ord.h"
+#include "commctrl_ord.h"
+#include "aygshell_ord.h"
 #undef ORD
 
-static const struct { uint16_t ordinal; void (*fn)(void); const char *name; } exports[] = {
+typedef struct { uint16_t ordinal; void (*fn)(void); const char *name; } export_t;
 #define ORD(n, name) { n, ce_##name, #name },
+static const export_t coredll[] = {
 #include "coredll_ord.h"
-#undef ORD
+}, commctrl[] = {
+#include "commctrl_ord.h"
+}, aygshell[] = {
+#include "aygshell_ord.h"
 };
-#define N_EXPORTS (sizeof exports / sizeof *exports)
+#undef ORD
+/* The DLLs that are native code. GX.dll's few functions are in gx.c */
+static const struct { const char *name; const export_t *list; uint32_t n; } natives[] = {
+    { "coredll", coredll, sizeof coredll / sizeof *coredll }, { "commctrl", commctrl, sizeof commctrl / sizeof *commctrl },
+    { "aygshell", aygshell, sizeof aygshell / sizeof *aygshell }, { "gx", NULL, 0 } };
+enum { N_NATIVES = sizeof natives / sizeof *natives, COREDLL = 0, AYGSHELL = 2, GX };
+void shell_wanted(void);                        /* common.h; the types of the functions there are not those here */
+void shell_end(void);
 
 /* Implemented, but the ordinal is not known: found by name only */
-#define NAMES(X) X(strtoul) X(abs) X(vswprintf) X(strspn) X(wcsspn) X(wcscspn) X(wcstoul) \
-    X(_ltoa) X(_ultoa) X(_ultow) X(setvbuf) X(GetStoreInformation) X(RegFlushKey) \
-    X(OpenEventW) X(TryEnterCriticalSection) X(CeSetThreadPriority) X(CeGetThreadPriority) \
-    X(CeSetThreadQuantum) X(CeGetThreadQuantum) X(InterlockedIncrement) X(InterlockedDecrement) \
-    X(InterlockedExchange) X(InterlockedExchangeAdd) X(InterlockedTestExchange) \
-    X(GetProcAddressA) X(LoadLibraryExW) X(keybd_event) X(mouse_event) X(SendInput) X(GetMessageTime) X(InSendMessage) \
-    X(InvalidateRgn) X(ValidateRgn) X(MapVirtualKeyW) X(SendMessageTimeout) X(SetBitmapBits) X(SetDIBitsToDevice) X(GetCharWidth32) X(TransparentImage) \
-    X(acos) X(asin) X(atan) X(fmod) X(ldexp) X(ceil) X(fabs) X(sinh) X(cosh) X(tanh) X(strtod) X(atof)
+#define NAMES(X) X(GetMessageTime) X(TransparentImage)
 #define X(name) extern void ce_##name(void) __attribute__((weak));
 NAMES(X)
 #undef X
@@ -65,29 +71,37 @@ __asm__(
     " pop {r3, pc}\n"
     ".previous\n");
 
+static void say_missing(const char *dll, uint32_t ordinal, const char *name, const char *how) {
+    char s[120];
+    if (name) snprintf(s, sizeof s, "[ce] %s!%s%s is not there\n", dll, name, how);
+    else snprintf(s, sizeof s, "[ce] %s!%lu%s is not there\n", dll, (unsigned long)ordinal, how);
+    plat_debug(s);
+}
 uint32_t __attribute__((used)) ce_missing_c(uint32_t a0, uint32_t a1, uint32_t back, uint32_t lr) {
     uint32_t i = (lr - ((uint32_t)(uintptr_t)ce_stubs & ~1u)) / 6 - 1;
-    char s[100];
+    char s[24];
     (void)back;
-    if (missing[i].name) snprintf(s, sizeof s, "[ce] %s!%s(%lx, %lx) is not there\n", missing[i].dll, missing[i].name, (unsigned long)a0, (unsigned long)a1);
-    else snprintf(s, sizeof s, "[ce] %s!%u(%lx, %lx) is not there\n", missing[i].dll, missing[i].ordinal, (unsigned long)a0, (unsigned long)a1);
-    plat_debug(s);
+    snprintf(s, sizeof s, "(%lx, %lx)", (unsigned long)a0, (unsigned long)a1);
+    say_missing(missing[i].dll, missing[i].ordinal, missing[i].name, s);
     return 0;
 }
 
-void ce_missing_init(void) { ce_missing_imports = 0; }
+void ce_missing_init(void) { ce_missing_imports = 0; shell_end(); }              /* a new program */
 
 static bool same_dll(const char *a, const char *b) {
     for (; *b; a++, b++) if ((*a >= 'A' && *a <= 'Z' ? *a + 32 : *a) != *b) return false;
     return !*a || *a == '.';
 }
 
+static uint32_t native(const char *dll) { uint32_t i = 0; while (i < N_NATIVES && !same_dll(dll, natives[i].name)) i++; return i; }
+static const char *name_of(uint32_t d, uint32_t ordinal) {       /* NULL: we do not know */
+    for (uint32_t k = 0; d < N_NATIVES && k < natives[d].n; k++) if (natives[d].list[k].ordinal == ordinal) return natives[d].list[k].name;
+    return NULL;
+}
 static uint32_t stub(const char *dll, uint32_t ordinal, const char *name) {
     uint32_t i = ce_missing_imports++;
     if (i >= STUBS) i = STUBS - 1;
-    bool core = same_dll(dll, "coredll");
-    if (!name && core) for (uint32_t k = 0; k < N_EXPORTS; k++) if (exports[k].ordinal == ordinal) { name = exports[k].name; break; }
-    missing[i].name = name;
+    missing[i].name = name ? name : name_of(native(dll), ordinal);
     missing[i].ordinal = (uint16_t)ordinal;
     memset(missing[i].dll, 0, sizeof missing[i].dll);
     strncpy(missing[i].dll, dll, sizeof missing[i].dll - 1);
@@ -95,34 +109,35 @@ static uint32_t stub(const char *dll, uint32_t ordinal, const char *name) {
 }
 
 /* 0: we do not have it */
-static uint32_t find(const char *dll, uint32_t ordinal, const char *name) {
+static uint32_t find(uint32_t d, uint32_t ordinal, const char *name) {
     void (*fn)(void) = NULL;
-    if (name && same_dll(dll, "gx")) return ce_gx_proc(name);
-    if (same_dll(dll, "coredll")) {
-        for (uint32_t i = 0; i < N_EXPORTS; i++)
-            if (name ? !strcmp(name, exports[i].name) : exports[i].ordinal == ordinal) { fn = exports[i].fn; break; }
-        if (name && !fn) for (uint32_t i = 0; i < sizeof by_name / sizeof *by_name; i++)
-            if (!strcmp(name, by_name[i].name)) fn = by_name[i].fn;
-    }
+    if (d >= N_NATIVES) return 0;
+    if (d == GX) return name ? ce_gx_proc(name) : 0;
+    if (d == AYGSHELL) shell_wanted();
+    const export_t *e = natives[d].list;
+    for (uint32_t i = 0; i < natives[d].n; i++) if (name ? !strcmp(name, e[i].name) : e[i].ordinal == ordinal) { fn = e[i].fn; break; }
+    if (d == COREDLL && name && !fn) for (uint32_t i = 0; i < sizeof by_name / sizeof *by_name; i++) if (!strcmp(name, by_name[i].name)) fn = by_name[i].fn;
     return (uint32_t)(uintptr_t)fn;
 }
 uint32_t ce_import(const char *dll, uint32_t ordinal, const char *name) {
-    uint32_t fn = find(dll, ordinal, name);
+    uint32_t fn = find(native(dll), ordinal, name);
     return fn ? fn : stub(dll, ordinal, name);
 }
 
 /* Modules without a file: the handle is the name's address */
-static const char *const natives[] = { "coredll", "gx" };
-enum { N_NATIVES = sizeof natives / sizeof *natives };
 uint32_t ce_native_dll(const WCHAR *path) {
     char name[24];
     for (const WCHAR *p = path; *p; p++) if (*p == '\\' || *p == '/') path = p + 1;
     if (ce_to_utf8(name, sizeof name, path) == ~0u) return 0;
-    for (uint32_t i = 0; i < N_NATIVES; i++) if (same_dll(name, natives[i])) return (uint32_t)(uintptr_t)&natives[i];
-    return 0;
+    uint32_t i = native(name);
+    if (i == AYGSHELL) shell_wanted();
+    return i < N_NATIVES ? (uint32_t)(uintptr_t)&natives[i] : 0;
 }
 uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name) {
-    for (uint32_t i = 0; i < N_NATIVES; i++) if (module == (uint32_t)(uintptr_t)&natives[i]) return find(natives[i], ordinal, name);
+    for (uint32_t i = 0; i < N_NATIVES; i++) if (module == (uint32_t)(uintptr_t)&natives[i]) {
+        uint32_t fn = find(i, ordinal, name);
+        return fn || name ? fn : stub(natives[i].name, ordinal, NULL);          /* a packed EXE gets its imports by number, and does not look */
+    }
     return 0;
 }
 

@@ -248,3 +248,41 @@ u32 ce_TranslateAcceleratorW(u32 h, u32 table, u32 msg) {
     }
     return 0;
 }
+
+/* ---- the version ---- */
+
+/* Whatever file is asked about, it is the program's own that is told: there is no other one here */
+u32 ce_GetFileVersionInfoSizeW(u32 name, u32 none) {
+    u32 n = 0;
+    (void)name;
+    if (none) *G(u32, none) = 0;
+    return resource_load(0, 1, 16, &n) ? n : 0;                 /* RT_VERSION */
+}
+u32 ce_GetFileVersionInfoW(u32 name, u32 none, u32 cap, u32 to) {
+    u32 n = 0;
+    const void *p = resource_load(0, 1, 16, &n);
+    (void)name; (void)none;
+    if (p) ce_copy(G(void, to), p, n < cap ? n : cap);
+    return p != NULL;
+}
+/* A block: its bytes, its value's length, text or not, a name; the value; the blocks in it. Each on a word's place */
+u32 ce_VerQueryValueW(u32 from, u32 path, u32 to, u32 length) {
+    const uint16_t *b = G(const uint16_t, from), *start = b;
+    const WCHAR *s = G(const WCHAR, path);
+#define WORDS(p) ((const uint16_t *)(((u32)(uintptr_t)(p) + 3) & ~3u))
+    for (;;) {
+        const uint16_t *value = WORDS(b + 3 + ce_wide_length(b + 3) + 1), *end = b + b[0] / 2, *k = WORDS(value + (b[2] ? b[1] : b[1] / 2));
+        while (*s == '\\') s++;
+        if (!*s) {
+            *G(u32, to) = (u32)(uintptr_t)value;
+            if (length) *G(u32, length) = b[1];
+            return b[1] || b == start;
+        }
+        u32 n = 0;
+        while (s[n] && s[n] != '\\') n++;
+        while (k < end && k[0] && (ce_wide_length(k + 3) != n || ce_wide_compare(k + 3, s, n))) k = WORDS(k + k[0] / 2);
+        if (k >= end || !k[0]) return fail(1813);               /* ERROR_RESOURCE_TYPE_NOT_FOUND */
+        b = k;
+        s += n;
+    }
+}

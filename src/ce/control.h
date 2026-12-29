@@ -61,6 +61,18 @@ uint32_t list_proc(uint32_t h, uint32_t message, uint32_t wparam, uint32_t lpara
 uint32_t combo_proc(uint32_t h, uint32_t message, uint32_t wparam, uint32_t lparam);
 uint32_t menu_proc(uint32_t h, uint32_t message, uint32_t wparam, uint32_t lparam);
 
+/* SetWindowPos */
+enum { SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOREDRAW = 8, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80, SWP_NOCOPYBITS = 0x100, SWP_NOOWNERZORDER = 0x200 };
+
+/* ---- dialog.c: for property sheets (tabs.c) ---- */
+
+uint32_t dialog_new(uint32_t owner, uint32_t instance, uint32_t title, uint32_t style, uint32_t ex, const rect_t *r, uint32_t proc, bool modal);        /* with nothing in it yet */
+uint32_t dialog_add(uint32_t h, uint32_t class, uint32_t title, uint32_t style, const rect_t *r, uint32_t id);
+uint32_t dialog_start(uint32_t h, uint32_t param, bool modal);  /* WM_INITDIALOG; modal: until EndDialog, whose result it is */
+uint32_t dialog_page(uint32_t instance, const uint16_t *t, uint32_t parent, uint32_t proc, uint32_t param);     /* a template as a child window */
+point_t dialog_size(const uint16_t *t);         /* that its client area has */
+uint32_t ce_EndDialog(uint32_t h, uint32_t result);
+
 /* ---- scroll.c ---- */
 
 void scroll_info(uint32_t h, uint32_t which, uint32_t mask, int32_t max, int32_t page, int32_t pos);     /* from 0 to max */

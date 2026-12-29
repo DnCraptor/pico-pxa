@@ -8,7 +8,7 @@
  */
 #include <string.h>
 
-#include "control.h"
+#include "common.h"
 
 typedef uint32_t u32;
 
@@ -223,8 +223,10 @@ u32 ce_LoadMenuW(u32 module, u32 name) {
 
 enum { LEVELS = 8, CHECK = 16, ARROW = 12, GAP = 12, EDGE = 10, TIMER = 1, HOVER = 250, SCROLL = 80 };
 typedef struct { u32 menu, wnd; int32_t sel, top; bool scrolls; } level_t;      /* top: how many dots are above; scrolls: with arrows at both ends */
-static struct { u32 owner, active, flags, command; int32_t n, x, y; bool done, armed; rect_t not; level_t l[LEVELS]; } T CE_COLD_BSS;
-/* x, y: the mouse at the beginning; armed: the button that is let go now may choose; not: what is not to be covered */
+static struct { u32 owner, active, flags, command; int32_t n, x, y; bool done, armed; rect_t not; level_t l[LEVELS];
+                u32 bar; int32_t (*at)(u32, int32_t, int32_t), here, next; } T CE_COLD_BSS;
+/* x, y: the mouse at the beginning; armed: the button that is let go now may choose; not: what is not to be covered;
+ * at: it belongs to the place `here` of a bar; next: the place that is wanted instead, or MENU_xxx */
 void menus_end(void) { memset(&T, 0, sizeof T); }
 
 static u32 left_part(const WCHAR *s) { u32 n = 0; while (s[n] && s[n] != '\t') n++; return n; }
@@ -448,8 +450,14 @@ static void on_key(u32 vk) {
         if (T.l[level].sel >= 0) select_item(level, -1, false);
         step(level, vk == VK_HOME ? 1 : -1);
         break;
-    case VK_LEFT: if (level) close_to(level); break;
-    case VK_RIGHT: if (m && T.l[level].sel < 0) step(level, 1); else open_sub(level, true); break;
+    case VK_LEFT: if (level) close_to(level); else if (T.at) { T.next = MENU_LEFT; T.done = true; } break;
+    case VK_RIGHT: {
+        int32_t i = T.l[level].sel;
+        if (T.at && (!m || i < 0 || i >= (int32_t)m->n || !m->items[i].sub)) { T.next = MENU_RIGHT; T.done = true; }
+        else if (m && i < 0) step(level, 1);
+        else open_sub(level, true);
+        break;
+    }
     case VK_RETURN: choose(level); break;
     case VK_ESCAPE: if (level) close_to(level); else T.done = true; break;
     case VK_MENU: case VK_F10: T.done = true; break;
@@ -493,7 +501,12 @@ static void hover(void) {                       /* the mouse has been there for 
 }
 static void on_mouse(const msg_t *m) {
     bool down = m->message == WM_LBUTTONDOWN || m->message == WM_RBUTTONDOWN || m->message == WM_LBUTTONDBLCLK || m->message == WM_RBUTTONDBLCLK;
-    int32_t i, level = level_at(m->pt.x, m->pt.y, &i);
+    int32_t i, level = level_at(m->pt.x, m->pt.y, &i), place = T.at && level < 0 ? T.at(T.bar, m->pt.x, m->pt.y) : -1;
+    if (place >= 0) {                           /* along the bar with it; a second click on its own place closes it */
+        if (place != T.here && (down || m->pt.x != T.x || m->pt.y != T.y)) T.next = place;
+        T.done = T.next >= 0 || down;
+        return;
+    }
     if (m->pt.x != T.x || m->pt.y != T.y) T.armed = true;
     if (down) { T.armed = true; if (level < 0) { T.done = true; return; } }
     if (level < 0) return;
@@ -505,17 +518,16 @@ static void on_mouse(const msg_t *m) {
     if (down) open_sub(level, false);
     else if (m->message != WM_MOUSEMOVE && T.armed) choose(level);
 }
-u32 ce_TrackPopupMenuEx(u32 menu, u32 flags, int32_t x, int32_t y, u32 owner, u32 params) {
-    if (!menu_of(menu) || !window_of(owner) || T.n) return 0;
+static void begin(u32 owner, u32 flags) {
     memset(&T, 0, sizeof T);
     T.owner = owner;
     T.active = active ? active->h : 0;
     T.flags = flags;
     T.x = gwe_mouse.x;
     T.y = gwe_mouse.y;
-    tell(WM_ENTERMENULOOP, 1, 0);
-    if (params) T.not = *(const rect_t *)(G(const u32, params) + 1);            /* a TPMPARAMS */
-    open(menu, (rect_t){ x, y, x, y }, 0);
+    T.next = -1;
+}
+static u32 track(u32 owner) {                   /* the command, 0: none */
     if (T.n) ce_SetCapture(T.l[0].wnd);
     while (T.n && !T.done && gwe_get(owner, OBJ_WINDOW)) {
         const window_t *w = gwe_get(T.l[0].wnd, OBJ_WINDOW);
@@ -532,9 +544,43 @@ u32 ce_TrackPopupMenuEx(u32 menu, u32 flags, int32_t x, int32_t y, u32 owner, u3
     if (T.n && capture == gwe_get(T.l[0].wnd, OBJ_WINDOW)) ce_ReleaseCapture();
     close_to(0);
     tell(WM_MENUSELECT, 0xffff0000, 0);
+    return command;
+}
+u32 ce_TrackPopupMenuEx(u32 menu, u32 flags, int32_t x, int32_t y, u32 owner, u32 params) {
+    if (!menu_of(menu) || !window_of(owner) || T.owner) return 0;
+    begin(owner, flags);
+    tell(WM_ENTERMENULOOP, 1, 0);
+    if (params) T.not = *(const rect_t *)(G(const u32, params) + 1);            /* a TPMPARAMS */
+    open(menu, (rect_t){ x, y, x, y }, 0);
+    u32 command = track(owner);
     tell(WM_EXITMENULOOP, 1, 0);
     T.owner = 0;
     if (flags & 0x100) return command;          /* TPM_RETURNCMD */
     if (command) gwe_post(owner, WM_COMMAND, command & 0xffff, 0);
     return 1;
+}
+
+/* ---- for bars of menus ---- */
+
+u32 menu_count(u32 menu) { const menu_t *m = gwe_get(menu, OBJ_MENU); return m ? m->n : 0; }
+bool menu_look(u32 menu, u32 i, menu_look_t *l) {
+    const menu_t *m = gwe_get(menu, OBJ_MENU);
+    if (!m || i >= m->n) return false;
+    *l = (menu_look_t){ m->items[i].id, m->items[i].sub, m->items[i].state, m->items[i].text ? m->items[i].text : u"" };
+    return true;
+}
+bool menus_up(void) { return T.owner; }
+int32_t menu_of_bar(u32 menu, u32 index, u32 owner, const rect_t *place, bool first, u32 bar, int32_t (*at)(u32, int32_t, int32_t), int32_t here) {
+    if (!gwe_get(menu, OBJ_MENU) || !window_of(owner) || T.owner) return -1;
+    begin(owner, 0);
+    T.not = *place;
+    T.bar = bar;
+    T.at = at;
+    T.here = here;
+    open(menu, (rect_t){ place->l, place->b, place->l, place->b }, index);
+    if (first && T.n) step(0, 1);
+    u32 command = track(owner);
+    T.owner = 0;
+    if (command) gwe_post(owner, WM_COMMAND, command & 0xffff, 0);
+    return command ? -1 : T.next;
 }

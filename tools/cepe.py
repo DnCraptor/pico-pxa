@@ -5,8 +5,8 @@
     tools/cepe.py -o hello.exe --reloc hello.c      with relocations: it can be loaded anywhere
     tools/cepe.py -o hello.exe --rc hello.rc hello.c        with resources (needs MinGW's windres)
 
-Whatever the sources leave undefined is imported from COREDLL.dll by ordinal (coredll_ord.h),
-or by name if its ordinal is not known.
+Whatever the sources leave undefined is imported from COREDLL.dll, commctrl.dll or aygshell.dll by
+ordinal (src/ce/*_ord.h), or from COREDLL.dll by name if its ordinal is not known.
 apcs-gnu is the calling convention nearest to Microsoft's: 64-bit arguments start at any register.
 For tests: a program for a real device wants a real tool chain.
 SPDX-License-Identifier: MIT
@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CC = 'arm-none-eabi-'
 RC = 'x86_64-w64-mingw32-windres'
 BASE = 0x10000
+DLLS = ['COREDLL.dll', 'commctrl.dll', 'aygshell.dll']
 
 LD = '''
 ENTRY(%(entry)s)
@@ -133,18 +134,24 @@ def main():
     p.add_argument('--rc', help='its resources')
     p.add_argument('src', nargs='+')
     a = p.parse_args()
-    ords = {m[2]: int(m[1]) for m in re.finditer(r'^ORD\((\d+), (\w+)\)', open(HERE + '/../src/ce/coredll_ord.h').read(), re.M)}
+    ords, dll_of = {}, {}
+    for dll in reversed(DLLS):
+        for m in re.finditer(r'^ORD\((\d+), (\w+)\)', open(HERE + '/../src/ce/' + dll[:-4].lower() + '_ord.h').read(), re.M):
+            ords[m[2]], dll_of[m[2]] = int(m[1]), dll
     with tempfile.TemporaryDirectory() as t:
         run(CC + 'gcc', '-marm', '-march=armv5te', '-mfloat-abi=soft', '-mabi=apcs-gnu', '-O2', '-Wall', '-fshort-wchar', '-ffreestanding',
             '-fno-asynchronous-unwind-tables', '-nostdlib', '-r', *a.cflags.split(), *a.src, '-lgcc', '-o', t + '/a.o')
-        need = sorted(l.split()[-1] for l in run(CC + 'nm', '-u', t + '/a.o').splitlines())
+        need = sorted((l.split()[-1] for l in run(CC + 'nm', '-u', t + '/a.o').splitlines()), key=lambda n: (DLLS.index(dll_of.get(n, DLLS[0])), n))
+        dlls = [(d, [n for n in need if dll_of.get(n, DLLS[0]) == d]) for d in DLLS]
+        dlls = [d for d in dlls if d[1]] or dlls[:1]
         named = {n for n in need if a.by_name or n not in ords}
         with open(t + '/i.S', 'w') as f:                # thunks as Microsoft's linker makes them
-            for n in need:
+            for d, names in dlls:
+              for n in names:
                 f.write(f' .section .text.thunk,"ax"\n .arm\n .global {n}\n .type {n},%function\n{n}: ldr ip,1f\n ldr pc,[ip]\n1: .word __imp_{n}\n')
                 f.write(f' .section .iat,"aw"\n .global __imp_{n}\n__imp_{n}: .word 0\n')
-            f.write(' .section .iat,"aw"\n .global __iat_end\n__iat_end: .word 0\n')
-        size = 40 + (len(need) + 1) * 4 + 16 + sum(len(n) + 4 for n in named)
+              f.write(f' .section .iat,"aw"\n .global __iat_end{d[:-4]}\n__iat_end{d[:-4]}: .word 0\n')
+        size = 20 + sum(20 + (len(names) + 1) * 4 + 16 for _, names in dlls) + sum(len(n) + 4 for n in named)
         open(t + '/ld', 'w').write(LD % dict(entry=a.entry, base=BASE, import_bytes=size))
         run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=gnu', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
         e = Elf(t + '/a.elf')
@@ -157,28 +164,34 @@ def main():
 
     text, rdata, data, bss = (e.section(s) for s in ('.text', '.rdata', '.data', '.bss'))
     imp = e.sym['__imports']
-    iat = e.sym['__imp_' + need[0]] if need else e.sym['__iat_end']
     b = bytearray(size)
-    names, strings = 40, 40 + (len(need) + 1) * 4
-    struct.pack_into('<5I', b, 0, imp + names - BASE, 0, 0, imp + strings - BASE, iat - BASE)
-    b[strings:strings + 12] = b'COREDLL.dll\0'
-    at = strings + 16
-    for i, n in enumerate(need):
-        if n in named:
-            v = imp + at - BASE
-            b[at + 2:at + 2 + len(n)] = n.encode()
-            at += (len(n) + 4) & ~1
-        else:
-            v = 0x80000000 | ords[n]
-        struct.pack_into('<I', b, names + i * 4, v)
-        assert e.sym['__imp_' + n] == iat + i * 4
-        struct.pack_into('<I', data[2], iat + i * 4 - data[0], v)
+    at, tables = 20 * (len(dlls) + 1), []
+    for d, names in dlls:                               # the descriptors, the lists, then the strings
+        tables.append(at)
+        at += (len(names) + 1) * 4
+    first = None
+    for k, (d, names) in enumerate(dlls):
+        iat = e.sym['__imp_' + names[0]] if names else e.sym['__iat_end' + d[:-4]]
+        first = first or iat
+        struct.pack_into('<5I', b, k * 20, imp + tables[k] - BASE, 0, 0, imp + at - BASE, iat - BASE)
+        b[at:at + len(d) + 1] = d.encode() + b'\0'
+        at += 16
+        for i, n in enumerate(names):
+            if n in named:
+                v = imp + at - BASE
+                b[at + 2:at + 2 + len(n)] = n.encode()
+                at += (len(n) + 4) & ~1
+            else:
+                v = 0x80000000 | ords[n]
+            struct.pack_into('<I', b, tables[k] + i * 4, v)
+            assert e.sym['__imp_' + n] == iat + i * 4
+            struct.pack_into('<I', data[2], iat + i * 4 - data[0], v)
     rdata[2][imp - rdata[0]:imp - rdata[0] + size] = b
 
     secs = [(b'.text', text, 0x60000020), (b'.rdata', rdata, 0x40000040), (b'.data', (data[0], bss[0] + bss[1] - data[0], data[2]), 0xc0000040)]
     dirs = [(0, 0)] * 16
-    dirs[1] = (imp - BASE, 40)
-    dirs[12] = (iat - BASE, len(need) * 4)
+    dirs[1] = (imp - BASE, 20 * (len(dlls) + 1))
+    dirs[12] = (first - BASE, len(need) * 4 + (len(dlls) - 1) * 4)
     if a.rc:
         secs.append((b'.rsrc', (rsrc, len(res), res), 0x40000040))
         dirs[2] = (rsrc - BASE, len(res))

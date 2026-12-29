@@ -421,7 +421,7 @@ typedef struct {
     WCHAR pattern[];
 } find_t;
 
-static bool fits(const WCHAR *p, const WCHAR *s) {
+bool ce_name_fits(const WCHAR *p, const WCHAR *s) {
     const WCHAR *star = NULL, *back = NULL;
     while (*s) {
         if (*p == '*') { star = ++p; back = s; }
@@ -450,11 +450,11 @@ static u32 find_next(find_t *f, u32 to) {
         if (!fi.fname[0]) break;
         f->seen++;
         ce_to_utf16(name, MAX_PATH, fi.fname);
-        if (fits(f->pattern, name)) { found(to, &fi, name); return 1; }
+        if (ce_name_fits(f->pattern, name)) { found(to, &fi, name); return 1; }
     }
     while (f->volume < VOLUMES) {
         u32 i = f->volume++;
-        if (!fits(f->pattern, volumes[i].name) || !there(i)) continue;
+        if (!ce_name_fits(f->pattern, volumes[i].name) || !there(i)) continue;
         fi = (FILINFO){ .fattrib = ATTRIBUTE_DIRECTORY };
         found(to, &fi, volumes[i].name);
         *G(u32, to) = ATTRIBUTE_DIRECTORY | ATTRIBUTE_TEMPORARY;

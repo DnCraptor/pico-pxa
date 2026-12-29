@@ -86,6 +86,8 @@ u32 ce_ReadProcessMemory(u32 process, u32 from, u32 to, u32 n, u32 done) { (void
 u32 ce_WriteProcessMemory(u32 process, u32 to, u32 from, u32 n, u32 done) { return ce_ReadProcessMemory(process, from, to, n, done); }
 u32 ce_GetOwnerProcess(void) { return kdata.sys[2]; }
 u32 ce_GetCallerProcess(void) { return kdata.sys[2]; }
+/* MFC adds (this + 1) << 25, the process's slot, to its functions' addresses. There are no slots */
+u32 ce_GetProcessIndexFromID(u32 id) { (void)id; return ~0u; }
 void ce_SystemIdleTimerReset(void) { }
 u32 ce_GetModuleFileNameW(u32 module, u32 to, u32 cap) {
     if (module && module != exe.base) { ce_last_error = ERROR_MOD_NOT_FOUND; return 0; }
@@ -106,6 +108,28 @@ u32 ce_TlsCall(u32 op, u32 slot) {             /* 0: allocate, 1: free */
 }
 u32 ce_TlsGetValue(u32 slot) { ce_last_error = slot < 64 ? 0 : ERROR_INVALID_PARAMETER; return slot < 64 ? ce_data->tls[slot] : 0; }
 u32 ce_TlsSetValue(u32 slot, u32 v) { if (slot >= 64) return 0; ce_data->tls[slot] = v; return 1; }
+/* One program at a time: another one cannot be started from it */
+u32 ce_CreateProcessW(u32 name) {
+    char s[96] = "?";
+    if (name) ce_to_utf8(s, sizeof s, G(const WCHAR, name));
+    plat_debug("[ce] it would start ");
+    plat_debug(s);
+    plat_debug("\n");
+    ce_last_error = 2;                          /* ERROR_FILE_NOT_FOUND */
+    return 0;
+}
+u32 ce_ShellExecuteEx(u32 info) { u32 *i = G(u32, info); i[8] = 2; return ce_CreateProcessW(i[4]); }           /* hInstApp: SE_ERR_FNF */
+u32 ce_RegisterHotKey(u32 h, u32 id, u32 with, u32 vk) { (void)h; (void)id; (void)with; (void)vk; return 1; }  /* a Pocket PC's buttons are not here */
+u32 ce_UnregisterHotKey(u32 h, u32 id) { (void)h; (void)id; return 1; }
+void ce_TerminateProcess(u32 process, u32 code);
+/* Nobody catches it: a program's handlers are not called yet */
+void ce_RaiseException(u32 code) {
+    char s[48];
+    ce_format(s, sizeof s, false, "[ce] exception %x\n", false, &code);
+    plat_debug(s);
+    ce_TerminateProcess(0, code);
+}
+void ce__CxxThrowException(void) { ce_RaiseException(0xe06d7363); }
 u32 ce_FlushInstructionCache(u32 process, u32 p, u32 n) { (void)process; (void)p; (void)n; xlat_flush(); return 1; }
 
 /* ---- memory ---- */
@@ -131,6 +155,29 @@ u32 ce_realloc(u32 p, u32 n) {
 }
 u32 ce_new(u32 n) { return ce_malloc(n); }
 void ce_delete(u32 p) { ce_free(p); }
+u32 ce_new_array(u32 n) { return ce_malloc(n); }
+void ce_delete_array(u32 p) { ce_free(p); }
+u32 ce__msize(u32 p) { return p ? plat_size(G(void, p)) : 0; }
+/* Pages are the heap's blocks: what is reserved is there at once, and stays so until it is released */
+u32 ce_VirtualAlloc(u32 at, u32 n, u32 how, u32 access) {
+    enum { COMMIT = 0x1000, RESERVE = 0x2000, PAGE = 4096 };
+    (void)access;
+    if (at) return how & COMMIT ? at & ~(PAGE - 1u) : 0;
+    n = (n + PAGE - 1) & ~(PAGE - 1u);
+    void *p = n && how & (COMMIT | RESERVE) ? plat_alloc(n, PAGE) : NULL;
+    if (!p) { ce_last_error = 8; return 0; }    /* ERROR_NOT_ENOUGH_MEMORY */
+    memset(p, 0, n);
+    return (u32)(uintptr_t)p;
+}
+u32 ce_VirtualFree(u32 at, u32 n, u32 how) { (void)n; if (how & 0x8000) ce_free(at); return 1; }                /* MEM_RELEASE */
+u32 ce_VirtualProtect(u32 at, u32 n, u32 access, u32 was) { (void)at; (void)n; (void)access; if (was) *G(u32, was) = 0x40; return 1; }  /* PAGE_EXECUTE_READWRITE */
+u32 ce_VirtualQuery(u32 at, u32 to, u32 n) {
+    if (n < 28) return 0;
+    at = (u32)(uintptr_t)G(void, at) & ~4095u;
+    const u32 i[7] = { at, at, 0x40, 4096, 0x1000, 0x40, 0x20000 };             /* MEM_COMMIT, MEM_PRIVATE */
+    memcpy(G(void, to), i, sizeof i);
+    return sizeof i;
+}
 
 enum { LMEM_ZEROINIT = 0x40, HEAP_ZERO_MEMORY = 8 };
 u32 ce_LocalAlloc(u32 flags, u32 n) { return flags & LMEM_ZEROINIT ? ce_calloc(1, n) : ce_malloc(n); }
@@ -638,6 +685,41 @@ uint64_t ce___rt_udiv(u32 d, u32 n) { return d ? two(n / d, n % d) : 0; }
 int64_t ce___ll_div(int64_t n, int64_t d) { return !d ? 0 : d == -1 ? (int64_t)(0 - (uint64_t)n) : n / d; }     /* here it comes second */
 int64_t ce___ll_rem(int64_t n, int64_t d) { return !d || d == -1 ? 0 : n % d; }
 int64_t ce___ll_rshift(int64_t v, u32 n) { return v >> (n < 64 ? n : 63); }
+uint64_t ce___u_ll_div(uint64_t n, uint64_t d) { return d ? n / d : 0; }
+uint64_t ce___u_ll_rem(uint64_t n, uint64_t d) { return d ? n % d : 0; }
+uint64_t ce___u_ll_rshift(uint64_t v, u32 n) { return n < 64 ? v >> n : 0; }
+
+/* setjmp(), longjmp(): in native code r4-r11 and sp are the program's, s22 is where it goes on
+ * (xlat_rt.S). The native functions between the two are left as they stand. */
+static uint32_t *__attribute__((used)) jump_buffer(u32 p) { return G(uint32_t, p); }
+__asm__(
+    ".syntax unified\n"
+    ".section .text.ce_setjmp, \"ax\", %progbits\n"
+    ".balign 4\n .thumb_func\n .global ce_setjmp\n .type ce_setjmp, %function\n ce_setjmp:\n"
+    " push {r3, lr}\n"
+    " bl jump_buffer\n"
+    " pop {r3, lr}\n"
+    " stmia r0!, {r4-r11}\n"
+    " vmov r1, s22\n"
+    " mov r2, sp\n"
+    " stmia r0!, {r1, r2}\n"
+    " movs r0, #0\n"
+    " bx lr\n"
+    ".balign 4\n .thumb_func\n .global ce_longjmp\n .type ce_longjmp, %function\n ce_longjmp:\n"
+    " mov r4, r1\n"
+    " bl jump_buffer\n"
+    " movs r1, r4\n"
+    " it eq\n"
+    " moveq r1, #1\n"
+    " ldmia r0!, {r4-r11}\n"
+    " ldmia r0!, {r2, r3}\n"
+    " mov sp, r3\n"
+    " vmov s22, r2\n"
+    " mov r0, r1\n"
+    " ldr r2, =xlat_native_done\n"
+    " bx r2\n"
+    " .ltorg\n"
+    ".previous\n");
 
 /* Programs have no FPU, we do: a call that costs hundreds of cycles on an XScale is one VMUL. */
 typedef union { u32 u; float f; } f32_t;
@@ -690,4 +772,26 @@ uint64_t ce_strtod(u32 s, u32 end) {
     return of_d(d);
 }
 uint64_t ce_atof(u32 s) { return ce_strtod(s, 0); }
+uint64_t ce_wcstod(u32 s, u32 end) {
+    char b[64];
+    const WCHAR *p = G(const WCHAR, s);
+    u32 n = 0, stop;
+    for (; n < sizeof b - 1 && p[n] && p[n] < 0x80; n++) b[n] = (char)p[n];
+    b[n] = 0;
+    uint64_t r = ce_strtod((u32)(uintptr_t)b, (u32)(uintptr_t)&stop);
+    if (end) *G(u32, end) = s + (stop - (u32)(uintptr_t)b) * 2;
+    return r;
+}
+u32 ce__isnan(f64_t a) { return a.d != a.d; }
+u32 ce__finite(f64_t a) { return (a.w[1] >> 20 & 0x7ff) != 0x7ff; }
+u32 ce_sqrtf(f32_t a) { return of_f(sqrtf(a.f)); }
+int64_t ce__atoi64(u32 s) {
+    const char *p = G(const char, s);
+    while (*p == ' ' || (*p >= 9 && *p <= 13)) p++;
+    bool minus = *p == '-';
+    uint64_t v = 0;
+    if (*p == '-' || *p == '+') p++;
+    for (; *p >= '0' && *p <= '9'; p++) v = v * 10 + (u32)(*p - '0');
+    return (int64_t)(minus ? 0 - v : v);
+}
 void ce__purecall(void) { plat_debug("[ce] a pure virtual function was called\n"); xlat_exit(3); }

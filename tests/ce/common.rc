@@ -1,0 +1,75 @@
+/* pico-pxa: the resources of common.exe. SPDX-License-Identifier: MIT */
+#include "common.h"
+#define WS_CHILD 0x40000000
+#define WS_CAPTION 0xc00000
+#define WS_BORDER 0x800000
+#define WS_GROUP 0x20000
+#define WS_TABSTOP 0x10000
+#define DS_SETFONT 0x40
+#define ES_NUMBER 0x2000
+#define ES_AUTOHSCROLL 0x80
+
+IDR_MENU MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&New\tCtrl+N", CM_NEW
+        MENUITEM "&Open...", CM_OPEN, GRAYED
+        MENUITEM SEPARATOR
+        MENUITEM "&Properties...", CM_SHEET
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit", CM_EXIT
+    END
+    POPUP "&View"
+    BEGIN
+        MENUITEM "&List", CM_LIST
+        MENUITEM "&Tree", CM_TREE
+        MENUITEM "&Dates", CM_DATES
+        MENUITEM "&Others", CM_REST
+    END
+END
+
+IDR_KEYS ACCELERATORS
+BEGIN
+    "^N", CM_NEW
+    27, CM_EXIT, VIRTKEY
+END
+
+/* A Pocket PC's bar of menus: the menu, how many; each: picture (-2: none), command, state, style, text, 0, which menu */
+IDR_BAR RCDATA
+BEGIN
+    IDR_MENU, 3,
+    -2, 301, 4, 0x18, IDS_FILE, 0, 0,
+    -2, 302, 4, 0x18, IDS_VIEW, 0, 1,
+    0, CM_BOLD, 4, 0x02, 0, 0, 0xffff
+END
+
+STRINGTABLE
+BEGIN
+    IDS_FILE "File"
+    IDS_VIEW "View"
+END
+
+IDD_NAMES DIALOG 0, 0, 180, 92
+STYLE WS_CHILD | WS_CAPTION | DS_SETFONT
+CAPTION "Names"
+FONT 8, "Tahoma"
+BEGIN
+    LTEXT "&Name:", -1, 6, 8, 30, 9
+    EDITTEXT ID_NAME, 40, 6, 100, 12, ES_AUTOHSCROLL
+    LTEXT "&Age:", -1, 6, 26, 30, 9
+    EDITTEXT ID_AGE, 40, 24, 40, 12, ES_NUMBER
+    CONTROL "", ID_SPIN, "msctls_updown32", 0x36, 80, 24, 10, 12
+    AUTOCHECKBOX "&Like it", ID_LIKE, 40, 44, 60, 10, WS_TABSTOP
+END
+
+IDD_COLOURS DIALOG 0, 0, 180, 92
+STYLE WS_CHILD | WS_CAPTION | DS_SETFONT
+CAPTION "Colours"
+FONT 8, "Tahoma"
+BEGIN
+    AUTORADIOBUTTON "&Red", ID_RED, 10, 8, 50, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Green", ID_GREEN, 10, 22, 50, 10
+    AUTORADIOBUTTON "&Blue", ID_BLUE, 10, 36, 50, 10
+    CONTROL "", ID_LEVEL, "msctls_trackbar32", 0x10001, 8, 54, 120, 16
+END

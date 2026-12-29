@@ -39,8 +39,9 @@ def glyphs(name):
         wide = round(f.getlength(c))
         if c in HAND:                                       # capital letters begin in line 3
             rows = [sum(1 << i for i, k in enumerate(r) if k == '#') for r in HAND[c]]
-            rows = [0] * 3 + [r << 1 for r in rows] + [0] * (LINES - 3 - len(rows))
-            wide = max(len(r) for r in HAND[c]) + (2 if c != 'м' else 2)
+            stem = c in 'D№м'                               # an upright line at the left keeps a column free before it, a round one does not
+            rows = [0] * 3 + [r << 1 + stem for r in rows] + [0] * (LINES - 3 - len(rows))
+            wide = max(len(r) for r in HAND[c]) + 1 + stem
         else:
             rows = [sum(1 << x for x in range(WIDE + 2) if im.getpixel((x, y))) for y in range(LINES)]
         ink = 0

@@ -9,13 +9,12 @@
  */
 #include <string.h>
 
-#include "control.h"
+#include "common.h"
 
 typedef uint32_t u32;
 
 enum { ERROR_INVALID_HANDLE = 6, ERROR_NOT_ENOUGH_MEMORY = 8, ERROR_INVALID_PARAMETER = 87, ERROR_INVALID_WINDOW_HANDLE = 1400,
        ERROR_CANNOT_FIND_WND_CLASS = 1407, ERROR_CLASS_ALREADY_EXISTS = 1410, ERROR_CLASS_DOES_NOT_EXIST = 1411, ERROR_CLASS_HAS_WINDOWS = 1412, ERROR_INVALID_INDEX = 1413 };
-enum { SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOREDRAW = 8, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80, SWP_NOCOPYBITS = 0x100, SWP_NOOWNERZORDER = 0x200 };
 enum { HWND_TOP = 0, HWND_BOTTOM = 1, HWND_TOPMOST = -1, HWND_NOTOPMOST = -2 };
 enum { CAPTION = 20, BUTTON = 16 };             /* the caption's height, its button's size */
 enum { WS_MAXIMIZE = 0x1000000 };
@@ -142,7 +141,8 @@ static void damage(window_t *w, const region_t *g) {
     if (!(w->style & WS_VISIBLE) || !g->n || !rect_and(&x, &w->rc, &g->box)) return;
     window_visible(w, true, &part);
     region_combine(&part, &part, g, RGN_AND);
-    if (w == desktop && part.n) {
+    if (w == shell_bar && part.n) shell_draw(&part);
+    else if (w == desktop && part.n) {
         dc_t d = { .s = &gdi_screen, .clip = part };
         gdi_fill(&d, &part.box, gdi_system_color(1));
     } else if (part.n) {
@@ -359,7 +359,7 @@ static bool set_pos(u32 h, u32 after, int32_t x, int32_t y, int32_t cx, int32_t 
 /* It is not there any more, or not to be seen: another one gets the input */
 static void activate_other(window_t *gone) {
     window_t *w = gone->owner && gone->owner->style & WS_VISIBLE && !(gone->owner->style & WS_DISABLED) ? gone->owner : desktop->child;
-    while (w && (w == gone || !(w->style & WS_VISIBLE) || w->style & WS_DISABLED)) w = w->next;
+    while (w && (w == gone || !w->thread || !(w->style & WS_VISIBLE) || w->style & WS_DISABLED)) w = w->next;
     window_activate(w ? w->h : 0, 1);
 }
 u32 ce_SetWindowPos(u32 h, u32 after, int32_t x, int32_t y, int32_t cx, int32_t cy, u32 flags) {
@@ -385,16 +385,18 @@ void window_activate(u32 h, u32 how) {
     if ((h && !w) || w == desktop) return;
     if (w) w = window_root(w);
     if (w == old) return;
-    if (w && (w->dying || w->style & WS_DISABLED)) return;
+    if (w && (w->dying || !w->thread || w->style & WS_DISABLED)) return;
     h = w ? w->h : 0;
     u32 was = old ? old->h : 0;
     active = w;
     if (old) { frame_again(old); gwe_send(was, WM_ACTIVATE, 0, h); }
     w = h ? window_of(h) : NULL;
     if (active != w) return;                    /* the program has other plans */
-    if (!w) { ce_SetFocus(0); return; }
+    if (!w) { shell_again(); ce_SetFocus(0); return; }
     set_pos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (!window_of(h)) return;
+    shell_again();
+    if (!(w = window_of(h))) return;
     frame_again(w);
     gwe_send(h, WM_ACTIVATE, how, window_of(was) ? was : 0);
     if (h && (w = window_of(h)) && active == w && (!focus || !window_inside(focus, w))) ce_SetFocus(h);
@@ -454,7 +456,7 @@ u32 ce_EnableWindow(u32 h, u32 on) {
 
 /* ---- to make, show and destroy ---- */
 
-static void work_area(rect_t *r) { *r = gdi_screen_rect; }
+static void work_area(rect_t *r) { *r = gdi_screen_rect; r->t = shell_top(); }
 
 u32 ce_ShowWindow(u32 h, u32 how) {
     enum { HIDE, SHOWNORMAL, SHOWNOACTIVATE = 4, SHOW, MINIMIZE, SHOWNA = 8, RESTORE, SHOWMAXIMIZED = 11, MAXIMIZE };
@@ -745,7 +747,7 @@ u32 ce_GetUpdateRgn(u32 h, u32 rgn, u32 erase) {
 
 /* ---- questions ---- */
 
-static bool rect_out(u32 to, const rect_t *r) { *G(rect_t, to) = *r; return true; }
+static bool rect_out(u32 to, const rect_t *r) { if (to) *G(rect_t, to) = *r; return to; }
 u32 ce_GetWindowRect(u32 h, u32 to) { window_t *w = window_of(h); return w && rect_out(to, &w->rc); }
 u32 ce_GetClientRect(u32 h, u32 to) { window_t *w = window_of(h); return w && rect_out(to, &(rect_t){ 0, 0, w->client.r - w->client.l, w->client.b - w->client.t }); }
 u32 ce_MapWindowPoints(u32 from, u32 to, u32 points, u32 n) {
@@ -925,6 +927,7 @@ static void drag(u32 h, u32 at) {
     }
     ce_ReleaseCapture();
 }
+static bool alt_alone;                          /* it is down, and no other key has been */
 static u32 colors(u32 hdc, u32 text, u32 back) { ce_SetTextColor(hdc, ce_GetSysColor(text)); ce_SetBkColor(hdc, ce_GetSysColor(back)); return ce_GetSysColorBrush(back); }
 u32 ce_DefWindowProcW(u32 h, u32 message, u32 wparam, u32 lparam) {
     window_t *w = window_of(h);
@@ -961,6 +964,7 @@ u32 ce_DefWindowProcW(u32 h, u32 message, u32 wparam, u32 lparam) {
         if (w->text) plat_free(w->text);
         w->text = t;
         if (has_caption(w->style)) frame_again(w);
+        if (w->parent == desktop) shell_again();
         return 1;
     }
     case WM_GETTEXT: return copy_text(lparam, wparam, w->text);
@@ -977,7 +981,10 @@ u32 ce_DefWindowProcW(u32 h, u32 message, u32 wparam, u32 lparam) {
         if ((lparam & 0xffff) != HTCLIENT) { ce_SetCursor(ce_LoadCursorW(0, 32512)); return 0; }        /* IDC_ARROW */
         if ((w = window_of(h)) && wparam == h) ce_SetCursor(w->cls->cursor ? w->cls->cursor : ce_LoadCursorW(0, 32512));
         return 0;
-    case WM_SYSKEYDOWN: if (wparam == 0x73) gwe_post(window_root(w)->h, WM_CLOSE, 0, 0); return 0;       /* Alt+F4 */
+    case WM_KEYDOWN: if (wparam == VK_F10) toolbar_key(window_root(w), 0); return 0;
+    case WM_SYSKEYDOWN: alt_alone = wparam == VK_MENU; if (wparam == VK_F4) gwe_post(window_root(w)->h, WM_CLOSE, 0, 0); return 0;
+    case WM_KEYUP: case WM_SYSKEYUP: if (alt_alone && wparam == VK_MENU) { alt_alone = false; toolbar_key(window_root(w), 0); } return 0;         /* into the bar of menus */
+    case WM_SYSCHAR: alt_alone = false; return toolbar_key(window_root(w), wparam);
     case WM_MOUSEWHEEL: return w->style & WS_CHILD ? gwe_send(w->parent->h, message, wparam, lparam) : 0;
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: return colors(wparam, COLOR_WINDOWTEXT, COLOR_WINDOW);
     case WM_CTLCOLOREDIT - 1: case WM_CTLCOLORBTN: case WM_CTLCOLORDLG: case WM_CTLCOLORSCROLLBAR: case WM_CTLCOLORSTATIC: return colors(wparam, COLOR_BTNTEXT, COLOR_BTNFACE);
@@ -1001,8 +1008,8 @@ u32 ce_GetSystemMetrics(u32 i) {
     case 11: case 12: case 13: case 14: return 32;              /* an icon, a cursor */
     case 15: return 20;                         /* SM_CYMENU */
     case 16: case 61: return (u32)w;            /* SM_CXFULLSCREEN, CXMAXIMIZED */
-    case 17: return (u32)h - CAPTION;
-    case 62: return (u32)h;
+    case 17: return (u32)(h - shell_top() - CAPTION);
+    case 62: return (u32)(h - shell_top());
     case 19: case 75: return 1;                 /* SM_MOUSEPRESENT, MOUSEWHEELPRESENT */
     case 36: case 37: return 4;                 /* a double click */
     case 38: case 39: return 75;
@@ -1015,11 +1022,14 @@ u32 ce_GetSystemMetrics(u32 i) {
     default: return 0;
     }
 }
+u32 ce_SipGetInfo(u32 to);
 u32 ce_SystemParametersInfoW(u32 what, u32 n, u32 p, u32 flags) {
-    enum { SPI_GETWHEELSCROLLLINES = 104, SPI_GETWORKAREA = 48, SPI_GETPLATFORMTYPE = 257, SPI_GETOEMINFO = 258 };
+    enum { SPI_GETWHEELSCROLLLINES = 104, SPI_GETWORKAREA = 48, SPI_SETSIPINFO = 224, SPI_GETSIPINFO, SPI_GETPLATFORMTYPE = 257, SPI_GETOEMINFO = 258 };
     (void)flags;
     switch (what) {
-    case SPI_GETWORKAREA: { int32_t w, h; plat_screen_size(&w, &h); return rect_out(p, &(rect_t){ 0, 0, w, h }); }
+    case SPI_GETWORKAREA: { int32_t w, h; plat_screen_size(&w, &h); return rect_out(p, &(rect_t){ 0, shell_top(), w, h }); }
+    case SPI_GETSIPINFO: return ce_SipGetInfo(p);
+    case SPI_SETSIPINFO: return 1;
     case SPI_GETPLATFORMTYPE: copy_text(p, n, u"PocketPC"); return 1;           /* not a smartphone, and not a plain CE device */
     case SPI_GETOEMINFO: copy_text(p, n, u"pico-pxa"); return 1;
     case SPI_GETWHEELSCROLLLINES: *G(u32, p) = 3; return 1;
@@ -1031,7 +1041,7 @@ u32 ce_SystemParametersInfoW(u32 what, u32 n, u32 p, u32 flags) {
 
 u32 ce_SetRect(u32 r, int32_t l, int32_t t, int32_t right, int32_t b) { return rect_out(r, &(rect_t){ l, t, right, b }); }
 u32 ce_SetRectEmpty(u32 r) { return rect_out(r, &(rect_t){ 0 }); }
-u32 ce_CopyRect(u32 to, u32 from) { return rect_out(to, G(rect_t, from)); }
+u32 ce_CopyRect(u32 to, u32 from) { return from && rect_out(to, G(rect_t, from)); }
 u32 ce_InflateRect(u32 p, int32_t x, int32_t y) { rect_t *r = G(rect_t, p); return rect_out(p, &(rect_t){ r->l - x, r->t - y, r->r + x, r->b + y }); }
 u32 ce_OffsetRect(u32 p, int32_t x, int32_t y) { rect_t r = rect_moved(G(rect_t, p), x, y); return rect_out(p, &r); }
 u32 ce_IntersectRect(u32 to, u32 a, u32 b) { rect_t r; bool any = !rect_empty(G(rect_t, a)) && !rect_empty(G(rect_t, b)) && rect_and(&r, G(rect_t, a), G(rect_t, b)); if (!any) r = (rect_t){ 0 }; rect_out(to, &r); return any; }
@@ -1073,6 +1083,7 @@ bool gwe_start(void) {
     messages_init();
     gwe_cursor(1);
     controls_start();
+    shell_start();
     return true;
 }
 void gwe_thread_ends(u32 thread) {
@@ -1086,6 +1097,7 @@ void gwe_end(void) {                            /* the memory goes with the prog
     caret_end();
     clipboard_end();
     menus_end();
+    shell_end();
     desktop = active = focus = capture = NULL;
     classes = NULL;
     last_atom = layout = 0;
