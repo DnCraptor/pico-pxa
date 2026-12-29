@@ -93,7 +93,7 @@ if(FRANK_CONSOLE STREQUAL "uart")
 endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/terminal.c src/screen.c src/input.c src/ui.c src/card.c
+set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/ui.c src/card.c
     src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/file.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c
     src/ce/window.c src/ce/message.c src/ce/gdi.c src/ce/region.c src/ce/text.c src/ce/font.c src/ce/resource.c src/ce/msgbox.c src/ce/gx.c src/ce/wave.c
     src/xlat/xlat.c src/xlat/xlat_interp.c)

@@ -15,6 +15,9 @@
 #include "screen.h"
 #include "ui.h"
 
+bool input_nes_mouse, input_numpad_mouse;
+uint32_t input_mouse_speed = 4;
+
 /* CE's virtual keys for the HID usages from 0x04 (A) to 0x65 (the menu key), then from 0xe0 */
 static const uint8_t vk[] = {
     'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
@@ -31,6 +34,13 @@ static uint32_t key_of(uint8_t hid) {
     return hid >= 0xe0 && hid < 0xe8 ? vk_modifiers[hid - 0xe0] : hid >= 4 && hid < 4 + sizeof vk ? vk[hid - 4] : 0;
 }
 
+/* Bits by usage: what the program has seen pressed; what is held and not its (input_not_its()) */
+static uint32_t its[8], not_its[8];
+static void set(uint32_t *bits, uint8_t hid, bool on) {
+    if (on) bits[hid / 32] |= 1u << hid % 32; else bits[hid / 32] &= ~(1u << hid % 32);
+}
+static bool has(const uint32_t *bits, uint8_t hid) { return bits[hid / 32] >> hid % 32 & 1; }
+
 #if FRANK_USB_HOST
 /* A USB keyboard does not repeat a held key, one at PS/2 does */
 static struct { uint8_t hid; uint32_t due; } held;
@@ -44,6 +54,7 @@ static void hold(uint8_t hid, bool down) {
     else if (held.hid == hid) held.hid = 0;     /* it does itself */
     else { held.hid = hid; held.due = plat_ticks() + 500; }
 }
+static void hold_none(void) { held.hid = 0; }
 
 enum { EVERY = 8, MOUSE_SLOWER = 3 };           /* ms; such mice are at 800 dots per inch and more */
 const uint32_t plat_input_wait = EVERY;
@@ -56,15 +67,46 @@ void plat_input_poll(void) {
 }
 #else
 #define hold(hid, down) ((void)0)
+#define hold_none() ((void)0)
 enum { MOUSE_SLOWER = 1 };
 const uint32_t plat_input_wait = ~0u;
 void plat_input_poll(void) { }
 #endif
 
+/* ---- a pad as keys: those of GXGetDefaultKeys (src/ce/gx.c) ---- */
+
+static const struct { uint16_t pad; uint8_t vk; } pad_keys[] = {
+    { FRANK_PAD_LEFT, 0x25 }, { FRANK_PAD_UP, 0x26 }, { FRANK_PAD_RIGHT, 0x27 }, { FRANK_PAD_DOWN, 0x28 },
+    { FRANK_PAD_EAST, 0x0d }, { FRANK_PAD_SOUTH, 0x20 },        /* A: Enter, B: space */
+    { FRANK_PAD_SELECT, 0x09 }, { FRANK_PAD_START, 0x1b },      /* Tab, Escape */
+    { FRANK_PAD_NORTH, 0xc1 }, { FRANK_PAD_WEST, 0xc2 }, { FRANK_PAD_L1, 0xc3 }, { FRANK_PAD_R1, 0xc4 },   /* SNES's X, Y: a Pocket PC's buttons */
+};
+#define PAD_MOUSE (FRANK_PAD_LEFT | FRANK_PAD_UP | FRANK_PAD_RIGHT | FRANK_PAD_DOWN | FRANK_PAD_EAST | FRANK_PAD_SOUTH)
+static uint32_t pad_its, pad_not_its;           /* buttons */
+
+static void pad_to(uint32_t pad) {
+    static uint32_t last, due;                  /* the last one pressed repeats as a keyboard's */
+    uint32_t now = plat_ticks();
+    for (uint32_t i = 0; i < count_of(pad_keys); i++) {
+        uint32_t bit = pad_keys[i].pad;
+        if (!((pad ^ pad_its) & bit)) continue;
+        ce_input_key(pad_keys[i].vk, pad & bit);
+        if (pad & bit) { last = i; due = now + 500; }
+    }
+    pad_its = pad;
+    if (!(pad & pad_keys[last].pad) || (int32_t)(now - due) < 0) return;
+    due = now + 33;
+    ce_input_key(pad_keys[last].vk, true);
+}
+static void pad(void) {
+    uint32_t now = frank_input_pad(0);
+    pad_not_its &= now;
+    now &= ~pad_not_its;
+    pad_to(input_nes_mouse ? now & ~PAD_MOUSE : now);
+}
+
 /* ---- the mouse, and what stands in for one: murm386's NumPad Mouse and NES Mouse ---- */
 
-bool input_nes_mouse, input_numpad_mouse;
-uint32_t input_mouse_speed = 4;
 
 typedef struct { int x, y; } left_t;            /* what was too little for a pixel */
 static uint32_t buttons, emulated;              /* those held: the mouse's, the others' */
@@ -98,7 +140,7 @@ static void emulate(void) {
     if (input_nes_mouse) {
         static const struct { uint16_t pad; uint8_t does; } map[] = { { FRANK_PAD_LEFT, GO_LEFT }, { FRANK_PAD_RIGHT, GO_RIGHT },
             { FRANK_PAD_UP, GO_UP }, { FRANK_PAD_DOWN, GO_DOWN }, { FRANK_PAD_SOUTH, B_LEFT }, { FRANK_PAD_EAST, B_RIGHT } };   /* B and A */
-        uint32_t pad = frank_input_pad(0);
+        uint32_t pad = frank_input_pad(0) & ~pad_not_its;
         for (uint32_t i = 0; i < count_of(map); i++) if (pad & map[i].pad) held |= map[i].does;
     }
     int x = !!(held & GO_RIGHT) - !!(held & GO_LEFT), y = !!(held & GO_DOWN) - !!(held & GO_UP), dx = 0, dy = 0;
@@ -137,10 +179,35 @@ static bool keypad_mouse(uint8_t hid, bool down) {
 void input_start(void) {
     as_mouse = as_key = buttons = emulated = 0;
     numlock = numlock_held = false;             /* as in GetKeyState */
+    for (uint32_t i = 0; i < count_of(its); i++) its[i] = not_its[i] = 0;
+    pad_its = 0;
+    pad_not_its = ~0u;                          /* the first look takes away those not held */
+}
+
+void input_pause(void) {
+    if (screen_on()) {
+        for (uint32_t hid = 0; hid < 256; hid++) if (has(its, hid)) { ce_input_key(key_of(hid), false); set(not_its, hid, true); }
+        pad_to(0);
+        if (buttons | emulated) ce_input_mouse(0, 0, 0, 0);
+    }
+    for (uint32_t i = 0; i < sizeof keypad; i++) if (as_mouse >> i & 1) set(not_its, KP_ENTER + i, true);
+    for (uint32_t i = 0; i < count_of(its); i++) its[i] = 0;
+    as_mouse = as_key = buttons = emulated = 0;
+    numlock_held = false;
+    hold_none();
+}
+void input_not_its(uint8_t hid, bool down) { set(not_its, hid, down); }
+void input_resume(void) {
+    int dx, dy, wheel;
+    uint8_t now;
+    frank_input_mouse(&dx, &dy, &wheel, &now);  /* its way under the menus */
+    pad_not_its = ~0u;
 }
 
 void input_key(uint8_t hid, bool down) {
+    if (has(not_its, hid)) { if (!down) set(not_its, hid, false); return; }
     if (!screen_on() || !key_of(hid) || keypad_mouse(hid, down)) return;
+    set(its, hid, down);
     hold(hid, down);
     ce_input_key(key_of(hid), down);
 }
@@ -158,6 +225,7 @@ void input_mouse(void) {
         ce_input_mouse(dx, dy, wheel, buttons | emulated);
     }
     emulate();
+    pad();
 }
 
 /* ---- murr's PS/2 driver: see ps2_mouse.h ---- */

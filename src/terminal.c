@@ -39,20 +39,29 @@ static __always_inline uint32_t *draw(uint32_t *out, const uint8_t *s, uint32_t 
     }
     return out;
 }
+static __always_inline bool window_row(uint32_t *line, uint32_t y) {
+    const uint8_t *glyphs = font_8x16 + y % CELL_H;
+    uint32_t rows = window_rows, r = y / CELL_H - (ROWS - rows) / 2;
+    if (r >= rows) return false;
+    const uint8_t *s = window[r];
+    uint32_t *out = draw(line + (COLS - WINDOW_COLS), s, 1, glyphs, pixels[ST_FRAME]);
+    out = draw(out, s + 1, WINDOW_COLS - 2, glyphs, pixels[window_style[r]]);
+    draw(out, s + WINDOW_COLS - 1, 1, glyphs, pixels[ST_FRAME]);
+    return true;
+}
+const uint8_t *__not_in_flash_func(terminal_window)(uint32_t y) {
+    uint32_t *line = (uint32_t *)terminal_lines[y & 3];
+    if (!window_row(line, y)) return NULL;
+    for (uint32_t i = 0; i < COLS - WINDOW_COLS; i++) line[i] = line[COLS * 2 - 1 - i] = pixels[ST_CONSOLE][0];
+    return terminal_lines[y & 3];
+}
 static const uint8_t *__not_in_flash_func(row)(uint32_t y) {
     uint32_t *line = (uint32_t *)terminal_lines[y & 3];
     const uint8_t *glyphs = font_8x16 + y % CELL_H;
     uint32_t r = y / CELL_H, at = cursor - r * COLS;
     draw(line, text[r], COLS, glyphs, pixels[ST_CONSOLE]);
     if (y % CELL_H >= CELL_H - 2 && at < COLS) line[at * 2] = line[at * 2 + 1] = pixels[ST_CONSOLE][15];
-    uint32_t rows = window_rows;
-    r -= (ROWS - rows) / 2;
-    if (r < rows) {
-        const uint8_t *s = window[r];
-        uint32_t *out = draw(line + (COLS - WINDOW_COLS), s, 1, glyphs, pixels[ST_FRAME]);
-        out = draw(out, s + 1, WINDOW_COLS - 2, glyphs, pixels[window_style[r]]);
-        draw(out, s + WINDOW_COLS - 1, 1, glyphs, pixels[ST_FRAME]);
-    }
+    window_row(line, y);
     return terminal_lines[y & 3];
 }
 

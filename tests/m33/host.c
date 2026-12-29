@@ -77,10 +77,10 @@ void stats(void) {
 void host_init(void) {
     /* MPU: ARMv8-M has no "no access" for privileged code, so the hole is what no region
      * covers, with the default map off. The firmware does the same (docs, 3.4). */
-    static const uint32_t map[][2] = { { 0x10000000, 0x13ffffff }, { 0x40000000, 0x5fffffff }, { 0x80000000, 0x80ffffff } };
+    static const uint32_t map[][2] = { { 0x10000000, 0x13ffffff }, { 0x38000000, 0x383fffff }, { 0x40000000, 0x5fffffff }, { 0x80000000, 0x80ffffff } };
     volatile uint32_t *mpu = (volatile uint32_t *)0xe000ed90;
     *(volatile uint32_t *)0xe000edc0 = 0x44;            /* MAIR0: normal memory, not cached */
-    for (uint32_t i = 0; i < 3; i++) {
+    for (uint32_t i = 0; i < 4; i++) {
         mpu[2] = i;                                     /* RNR */
         mpu[3] = map[i][0];                             /* RBAR: read and write, executable */
         mpu[4] = (map[i][1] & ~31u) | 1;                /* RLAR */

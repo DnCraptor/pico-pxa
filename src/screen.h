@@ -11,5 +11,7 @@
 extern bool screen_portrait;
 /* The program has windows: the mouse and the keys are its own. */
 bool screen_on(void);
+/* It stands still and a menu is open: the menu's window over its picture. */
+void screen_menu(bool open);
 
 #endif

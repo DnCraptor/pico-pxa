@@ -117,14 +117,16 @@ typedef struct {
     char path[];
 } file_t;
 
+static uint8_t mode_of(u32 access) { return (access & CE_WRITE_ACCESS ? FA_WRITE : FA_READ) | (access & CE_READ_ACCESS ? FA_READ : 0); }
 static file_t *file(u32 h) { return ce_handle_data(h, CE_FILE); }
 
-static void file_close(void *p) {
+static void file_away(void *p) {
     file_t *f = p;
     f_close(&f->f);
     if (f->map) plat_free(f->map);
-    plat_free(f);
+    f->f.cltbl = f->map = NULL;
 }
+static void file_close(void *p) { file_away(p); plat_free(p); }
 
 u32 ce_CreateFileW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 flags, u32 template) {
     static const uint8_t modes[] = { 0, FA_CREATE_NEW, FA_CREATE_ALWAYS, FA_OPEN_EXISTING, FA_OPEN_ALWAYS, FA_OPEN_EXISTING };
@@ -144,8 +146,7 @@ u32 ce_CreateFileW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 f
     memset(f, 0, sizeof *f);
     strcpy(f->path, path);
     f->access = access;
-    uint8_t mode = modes[how] | (access & CE_WRITE_ACCESS ? FA_WRITE : FA_READ) | (access & CE_READ_ACCESS ? FA_READ : 0);
-    FRESULT r = f_open(&f->f, path, mode);
+    FRESULT r = f_open(&f->f, path, modes[how] | mode_of(access));
     if (r == FR_OK && how == 5 && f_truncate(&f->f) != FR_OK) { f_close(&f->f); r = FR_DENIED; }
     if (r != FR_OK) {
         plat_free(f);
@@ -415,6 +416,8 @@ u32 ce_GetTempFileNameW(u32 dir, u32 prefix, u32 number, u32 to) {
 typedef struct {
     FFDIR d;
     u32 volume;                                 /* the next to show, after \'s own files */
+    u32 seen;                                   /* names read from d */
+    char *path;                                 /* behind the pattern */
     WCHAR pattern[];
 } find_t;
 
@@ -445,6 +448,7 @@ static u32 find_next(find_t *f, u32 to) {
         FRESULT r = f_readdir(&f->d, &fi);
         if (r != FR_OK) return done(r);
         if (!fi.fname[0]) break;
+        f->seen++;
         ce_to_utf16(name, MAX_PATH, fi.fname);
         if (fits(f->pattern, name)) { found(to, &fi, name); return 1; }
     }
@@ -471,8 +475,10 @@ u32 ce_FindFirstFileW(u32 name, u32 to) {
     memcpy(dir, s, cut * sizeof *s);
     dir[cut] = 0;
     if (!card_path(path, dir, &top)) return INVALID;
-    find_t *f = plat_alloc(sizeof *f + (n - cut + 1) * sizeof *s, 8);
+    find_t *f = plat_alloc(sizeof *f + (n - cut + 1) * sizeof *s + strlen(path) + 1, 8);
     if (!f) { fail(ERROR_NOT_ENOUGH_MEMORY); return INVALID; }
+    f->path = strcpy((char *)(f->pattern + (n - cut + 1)), path);
+    f->seen = 0;
     memcpy(f->pattern, s + cut, (n - cut + 1) * sizeof *s);
     if (!ce_wide_compare(f->pattern, u"*.*", 4)) f->pattern[1] = 0;
     f->volume = top == 1 ? 0 : VOLUMES;
@@ -489,3 +495,15 @@ u32 ce_FindFirstFileW(u32 name, u32 to) {
 }
 u32 ce_FindNextFileW(u32 h, u32 to) { find_t *f = ce_handle_data(h, CE_FIND); return f ? find_next(f, to) : 0; }
 u32 ce_FindClose(u32 h) { return ce_handle_data(h, CE_FIND) ? ce_CloseHandle(h) : 0; }
+
+/* ---- without the card for a while ---- */
+
+static void file_back(void *p) { file_t *f = p; f_open(&f->f, f->path, mode_of(f->access) | FA_OPEN_EXISTING); }
+static void find_away(void *p) { f_closedir(&((find_t *)p)->d); }
+static void find_back(void *p) {
+    find_t *f = p;
+    FILINFO fi;
+    if (f_opendir(&f->d, f->path) == FR_OK) for (u32 i = 0; i < f->seen; i++) f_readdir(&f->d, &fi);
+}
+void ce_files_away(void) { ce_handles_each(CE_FILE, file_away); ce_handles_each(CE_FIND, find_away); }
+void ce_files_back(void) { ce_handles_each(CE_FILE, file_back); ce_handles_each(CE_FIND, find_back); }

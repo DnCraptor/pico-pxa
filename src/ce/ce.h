@@ -86,9 +86,13 @@ void ce_thread_wake(uint32_t thread);
 void ce_threads_clear_slot(uint32_t slot);
 void ce_isr_pendsv(void);                       /* for the vector table */
 void ce_isr_systick(void);
-/* From the fault handlers, with the stacked frame: writes down what happened. true: the program is
- * to blame, and on return from the fault it ends with CE_ACCESS_VIOLATION. false: the fault is in
- * native code, which may have been in the middle of something: the board has to start again. */
+/* From an interrupt or a native function: the program is to stand still, all its threads. As soon as
+ * it can, plat_paused() is called, once, on the main stack; the program goes on when that returns.
+ * Nothing if no program runs. */
+void ce_pause(void);
+/* From the fault handlers, with the stacked frame: writes down what happened. true: the fault is the
+ * program's or that of native code it called, and on return from it the program ends with
+ * CE_ACCESS_VIOLATION. false: no program runs, or it was in an interrupt: the board has to start again. */
 typedef struct { uint32_t r[16], cfsr, address, guest; } ce_fault_t;
 enum { CE_ACCESS_VIOLATION = (int)0xc0000005, CE_ILLEGAL_INSTRUCTION = (int)0xc000001d };
 enum { CE_STACK_FULL = 1 << 20 };              /* in cfsr */
@@ -99,12 +103,17 @@ bool ce_fault(uint32_t *frame, const uint32_t *r4_11, uint32_t exc_return, ce_fa
 enum { CE_FILE = 16, CE_FIND };
 uint32_t ce_handle_new(uint32_t kind, void *data, void (*close)(void *data));
 void *ce_handle_data(uint32_t handle, uint32_t kind);           /* NULL and the error: it is none */
+void ce_handles_each(uint32_t kind, void (*fn)(void *data));    /* of the program that runs */
 void ce_handles_close(void);
 
 /* ---- file.c, stdio.c, registry.c: on FatFs ---- */
 
 void ce_files_init(const char *folder);         /* the program's \, with a / at the end: "/PXA/" */
 void ce_name_of(WCHAR *to, uint32_t cap, const char *path);     /* what the program calls FatFs's `path` */
+/* While the program stands still the card goes (another has it, or it is taken out), and is back:
+ * its open files are closed, and opened again at the same place. One that is gone gives errors. */
+void ce_files_away(void);
+void ce_files_back(void);
 void ce_stdio_init(void);
 void ce_stdio_end(void);
 void ce_registry_init(void);
@@ -132,7 +141,8 @@ void plat_free(void *p);
 uint32_t plat_size(const void *p);
 uint32_t plat_memory(uint32_t *left);                   /* how much plat_alloc() has in all, and still */
 void plat_debug(const char *utf8);                      /* the debug port */
-uint32_t plat_ticks(void);                              /* milliseconds */
+uint32_t plat_ticks(void);                              /* milliseconds; not those in plat_paused() */
+void plat_paused(void);                                 /* see ce_pause(); it may end the program: xlat_exit() */
 uint32_t plat_tick_clocks(void);                        /* the processor's clocks in one */
 
 #endif

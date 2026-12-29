@@ -17,6 +17,7 @@
 
 #include "board_name.h"
 #include "card.h"
+#include "ce.h"
 #include "input.h"
 #include "screen.h"
 #include "terminal.h"
@@ -28,6 +29,13 @@ static enum { W_NONE, W_DISK, W_SETTINGS, W_DEVICES, W_FILES } shown;
 static uint32_t picked;
 static char program[132];                       /* "\"/PXA/name.exe\"" */
 static bool program_waits;
+static volatile bool over;                      /* the windows are over a program, and the keys are theirs */
+static bool program_ends;
+
+static void restart(bool bootsel) {
+    ce_files_away();                            /* those of a program that runs: whole on the card */
+    frank_reboot_clean(bootsel);
+}
 
 /* ---- the settings: /PXA/config.ini ---- */
 
@@ -136,7 +144,9 @@ static void draw_settings(void) {
     window_line(S_INFO, ST_DIM, "  pico-pxa %s on %s", PXA_VERSION, FRANK_BOARD_NAME);
     window_line(S_INFO + 1, ST_DIM, "  Now: RP2350 %lu MHz, PSRAM %u MB at %lu MHz", (unsigned long)(hz / 1000000),
                 (unsigned)(frank_psram_size() >> 20), (unsigned long)(hz / 1000000 / (div ? div : 256)));
-    window_line(S_INFO + 2, ST_DIM, "  Free: SRAM %u KB, PSRAM %u KB", (unsigned)(frank_sram_free() >> 10), (unsigned)(frank_psram_free() >> 10));
+    uint32_t left;
+    plat_memory(&left);
+    window_line(S_INFO + 2, ST_DIM, "  Free: SRAM %u KB, PSRAM %u KB", (unsigned)(frank_sram_free() >> 10), (unsigned)(left >> 10));
     window_line(S_INFO + 3, ST_DIM, "  Picture: %s (%s)", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI", frank_video_backend());
     if (needs_restart()) window_line(S_WARNING, ST_WARNING, "  The changes take effect after a restart");
     else window_line(S_WARNING, ST_NORMAL, " ");
@@ -183,7 +193,10 @@ static void draw_devices(void) {
             strcpy(what, card_can_be_disk() ? "the card for the computer" : "not in this image");
             if (card_can_be_disk()) action = "[Connect]";
             break;
-        case D_PROGRAM: strcpy(what, "run one from the card"); action = "[Select]"; break;
+        case D_PROGRAM:
+            strcpy(what, over ? "the one that runs" : "run one from the card");
+            action = over ? "[End]" : "[Select]";
+            break;
         case D_FIRMWARE: strcpy(what, "restart to load a new one"); action = "[BOOTSEL]"; break;
         case D_STICK:
             strcpy(what, frank_usb_disk_mounted() ? "1:/" : frank_usb_disk_present() ? "no file system" : "none");
@@ -296,7 +309,7 @@ static void close(void) {
     window_close();
     shown = W_NONE;
 }
-static volatile uint8_t wanted;                          /* a Win key pressed while a program ran */
+static volatile uint8_t wanted;                          /* a Win key pressed while a program runs */
 
 static bool hot_key(uint8_t key) {
     if (key < 0x43 || key > 0x45) return false;
@@ -322,7 +335,7 @@ static void move(uint8_t key, uint32_t rows) {
 }
 
 bool ui_key(const frank_key_t *k) {
-    if (k->key == 0x4c && k->modifiers & MOD_CTRL && k->modifiers & MOD_ALT) frank_reboot_clean(false);
+    if (k->key == 0x4c && k->modifiers & MOD_CTRL && k->modifiers & MOD_ALT) restart(false);
     if (k->modifiers & MOD_WIN && hot_key(k->key)) return true;
     if (shown == W_NONE) return false;
     bool enter = k->key == 0x28 || k->key == 0x58, esc = k->key == 0x29;
@@ -347,7 +360,7 @@ bool ui_key(const frank_key_t *k) {
         if (esc || (enter && !settings_changed())) close();
         else if (enter) {
             if (settings_save()) {
-                if (needs_restart()) frank_reboot_clean(false);
+                if (needs_restart()) restart(false);
                 set = edited;
                 settings_apply();
                 close();
@@ -365,8 +378,9 @@ bool ui_key(const frank_key_t *k) {
                 if (card_state == CARD_HERE) card_eject(); else card_mount();
             }
             if (picked == D_DISK && card_can_be_disk()) { open_disk(); break; }
+            if (picked == D_PROGRAM && over) { program_ends = true; close(); break; }
             if (picked == D_PROGRAM) { open_files(); if (shown == W_FILES) break; }
-            if (picked == D_FIRMWARE) frank_reboot_clean(true);
+            if (picked == D_FIRMWARE) restart(true);
             if (picked == D_STICK && frank_usb_disk_mounted()) frank_usb_disk_eject();
         }
         draw_devices();
@@ -422,6 +436,7 @@ void ui_poll(void) {
 }
 
 void ui_poll_running(void) {
+    if (over) return;
     frank_input_poll();
     for (frank_key_t k; frank_input_key(&k);) {
         if (k.down && k.key == 0x4c && k.modifiers & MOD_CTRL && k.modifiers & MOD_ALT) frank_reboot_clean(false);
@@ -429,4 +444,26 @@ void ui_poll_running(void) {
         else input_key(k.key, k.down);
     }
     input_mouse();
+    if (wanted) ce_pause();
+}
+
+bool ui_over_program(void) {
+    over = true;
+    program_ends = false;
+    input_pause();
+    ui_poll();
+    screen_menu(true);
+    while (shown != W_NONE) {
+        frank_input_poll();
+        for (frank_key_t k; shown != W_NONE && frank_input_key(&k);) {
+            input_not_its(k.key, k.down);
+            if (k.down) ui_key(&k);
+        }
+        ui_poll();
+        if (!card_poll()) sleep_ms(1);
+    }
+    screen_menu(false);
+    input_resume();
+    over = false;
+    return program_ends;
 }

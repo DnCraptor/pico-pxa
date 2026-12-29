@@ -19,7 +19,9 @@ void terminal_start(void);
 void terminal_poll(void);
 
 /* A window over the text, in the middle of the screen: its rows, the frame's two with them; 0
- * closes it. The text below goes on as if it were not there. */
+ * closes it. The text below goes on as if it were not there. Over a program's screen, screen.c asks
+ * for the window's lines, of the 480: 640 pixels in the terminal's palette, or NULL. */
+const uint8_t *terminal_window(uint32_t y);
 enum { WINDOW_COLS = 64, WINDOW_ROWS = 22 };
 typedef enum { ST_CONSOLE, ST_NORMAL, ST_TITLE, ST_PICKED, ST_FRAME, ST_DIM, ST_WARNING, STYLES } style_t;
 void window_open(uint32_t rows, const char *title);

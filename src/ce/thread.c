@@ -9,6 +9,8 @@
  * A wait may be for messages too (message.c): ce_thread_wake() ends it, and so does input.
  * So native code needs no locks against other threads. What calls the program back (xlat_call) must
  * have its data in order when it does, as the program can be stopped there.
+ * ce_pause() stops all of them at such a place: a thread that is not the program's runs the platform's
+ * menus on the main stack, from which nobody is switched away.
  *
  * The rules are CE 5.0's: 256 priorities, 0 the first; the first ready thread runs; equal ones take
  * turns of 100 ms; the owner of a mutex or critical section gets the priority of who waits for it.
@@ -71,7 +73,8 @@ u32 ce_exe_stack;
 static ce_thread_t *ce_current;
 static ce_thread_t *threads[MAX_THREADS];       /* the first is the program's: when it ends, all do */
 static u32 n_threads, order;
-static ce_thread_t idle CE_COLD_BSS, main_thread CE_COLD_BSS;
+static ce_thread_t idle CE_COLD_BSS, main_thread CE_COLD_BSS, pausing CE_COLD_BSS;
+static bool running;
 static object_t objects[MAX_OBJECTS] CE_COLD_BSS;
 static ce_thread_t *dead;                       /* its memory is still to be freed (linked by `section`) */
 
@@ -80,6 +83,7 @@ static volatile bool timed;
 static volatile u32 next_time;
 static volatile bool at_once;                   /* PendSV: the thread itself gives way */
 static u32 since;                               /* when the running thread got its turn */
+static volatile bool pause_wanted;
 
 /* ---- the switch ---- */
 
@@ -137,7 +141,7 @@ static uint64_t __attribute__((used)) next_thread(const u32 *frame, u32 exc_retu
         else me->left -= used;
     }
     since = now;
-    ce_thread_t *t = first();
+    ce_thread_t *t = pause_wanted ? &pausing : first();
 
     u32 next = now + 0x7fffffff;
     for (u32 i = 0; i < n_threads; i++) {
@@ -153,7 +157,7 @@ static uint64_t __attribute__((used)) next_thread(const u32 *frame, u32 exc_retu
     me->acc0 = xlat_acc0;
     xlat_acc0 = t->acc0;
     ce_current = t;
-    if (t != &idle) ce_thread_kdata(&t->data, t->handle);
+    if (t->handle) ce_thread_kdata(&t->data, t->handle);
     if (!t->context.lr) t->context.lr = exc_return | 0x10;                      /* its first turn: no FPU state */
     return (u32)(uintptr_t)me | (uint64_t)(u32)(uintptr_t)t << 32;
 }
@@ -182,7 +186,7 @@ void __attribute__((naked)) ce_isr_pendsv(void) {
 }
 
 void ce_isr_systick(void) {
-    if (xlat_yield || ce_input_waits || (timed && (int32_t)(plat_ticks() - next_time) >= 0)) {
+    if (xlat_yield || ce_input_waits || pause_wanted || (timed && (int32_t)(plat_ticks() - next_time) >= 0)) {
         want();
         ICSR = PENDSVSET;
     }
@@ -192,6 +196,27 @@ void ce_ExitThread(u32 code);
 u32 ce_CloseHandle(u32 h);
 
 static void __attribute__((noreturn)) idle_loop(void) { for (;;) __asm__ volatile("wfi"); }
+static void __attribute__((naked, noinline)) on_main_stack(void (*fn)(void)) {
+    (void)fn;
+    __asm__ volatile(
+        "push   {r4, lr}\n\t"
+        "mrs    r4, control\n\t"
+        "bic    r1, r4, #2\n\t"
+        "msr    control, r1\n\t"
+        "isb\n\t"
+        "blx    r0\n\t"
+        "msr    control, r4\n\t"
+        "isb\n\t"
+        "pop    {r4, pc}");
+}
+static void __attribute__((noreturn)) pause_loop(void) {
+    for (;;) {
+        on_main_stack(plat_paused);
+        pause_wanted = false;
+        block();
+    }
+}
+void ce_pause(void) { pause_wanted = running; }
 static void __attribute__((noreturn)) thread_start(ce_thread_t *t) {
     ce_ExitThread((u32)xlat_call(t->arg, 0, 0, 0, t->fn));
     __builtin_unreachable();
@@ -611,6 +636,9 @@ u32 ce_handle_new(u32 kind, void *data, void (*close)(void *)) {
     return handle_of(o);
 }
 void *ce_handle_data(u32 h, u32 kind) { object_t *o = object(h, kind); return o ? o->data : NULL; }
+void ce_handles_each(u32 kind, void (*fn)(void *)) {
+    for (u32 i = 0; running && i < MAX_OBJECTS; i++) if (objects[i].type == kind) fn(objects[i].data);
+}
 void ce_handles_close(void) {
     for (u32 i = 0; i < MAX_OBJECTS; i++) if (objects[i].type >= CE_FILE) { objects[i].type = FREE; objects[i].close(objects[i].data); }
 }
@@ -622,6 +650,7 @@ void ce_threads_clear_slot(u32 slot) { for (u32 i = 0; i < n_threads; i++) threa
 void ce_threads_init(u32 *process) {
     memset(objects, 0, sizeof objects);
     memset(&idle, 0, sizeof idle);
+    memset(&pausing, 0, sizeof pausing);
     memset(&main_thread, 0, sizeof main_thread);
     n_threads = order = 0;
     dead = NULL;
@@ -633,11 +662,10 @@ void ce_threads_init(u32 *process) {
 
 /* ---- the program's faults ---- */
 
-static bool running;
 bool ce_fault(u32 *frame, const u32 *r4_11, u32 exc_return, ce_fault_t *f) {
     enum { FRAME = 26 };                        /* words, with s0-s15 */
     u32 cfsr = *(volatile u32 *)0xe000ed28, pc = frame[6], limit;
-    bool own_stack = exc_return >> 2 & 1, full = own_stack && cfsr & CE_STACK_FULL, ours = full || xlat_ours(pc);
+    bool full = exc_return >> 2 & 1 && cfsr & CE_STACK_FULL;
     __asm__ volatile("mrs %0, psplim" : "=r"(limit));
     if (full && (u32)(uintptr_t)frame - limit < 8) {     /* no room for the frame either: it is not there, but the return takes one */
         memset(frame, 0, FRAME * sizeof *frame);
@@ -653,8 +681,9 @@ bool ce_fault(u32 *frame, const u32 *r4_11, u32 exc_return, ce_fault_t *f) {
     f->address = cfsr >> 7 & 1 ? *(volatile u32 *)0xe000ed34 : cfsr >> 15 & 1 ? *(volatile u32 *)0xe000ed38 : 0;
     f->guest = xlat_guest_pc(pc);
     if (!f->guest) f->guest = xlat_at;
-    /* On the main stack the translator and the interpreter run, on the program's its own code and the API */
-    if (!running || !(exc_return >> 3 & 1) || (own_stack && !ours)) return false;
+    /* On the main stack the translator and the interpreter run, on the program's its own code and the
+     * API with what the program gave it. In an interrupt it is not the program's fault. */
+    if (!running || !(exc_return >> 3 & 1)) return false;
     frame[0] = (u32)CE_ACCESS_VIOLATION;
     frame[6] = (u32)(uintptr_t)xlat_exit & ~1u;
     frame[7] = 1 << 24;
@@ -670,8 +699,11 @@ static u32 stopped(u32 pc[XLAT_STOPPED]) {
 
 u32 ce_threads_run(u32 entry, u32 lo, u32 hi, const u32 args[4]) {
     static uint64_t idle_stack[16];             /* an exception's frame, no more */
+    static uint64_t pause_stack[32];            /* and a little */
     set_up(&idle, idle_loop, (u32)(uintptr_t)idle_stack, (u32)(uintptr_t)(idle_stack + 16));
     idle.prio = 256;
+    set_up(&pausing, pause_loop, (u32)(uintptr_t)pause_stack, (u32)(uintptr_t)(pause_stack + 32));
+    pause_wanted = false;
     main_thread.context.limit = lo;
     since = plat_ticks();
     next_time = since + CE_QUANTUM;

@@ -20,41 +20,23 @@
 
 #include "card.h"
 #include "ce.h"
+#include "memory.h"
 #include "terminal.h"
 #include "ui.h"
 
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 7 ---- */
 
+extern char __flash_binary_end[];               /* the linker's: programs' code is behind it */
 #define ARENA_BYTES (128 * 1024)
 #define PSRAM 0x11000000u
 static uint8_t arena[ARENA_BYTES] __attribute__((aligned(8)));
 
-/* ---- the platform of src/ce ---- */
+/* ---- the platform of src/ce: this, memory.c, screen.c, input.c ---- */
 
-/* The program's blocks: this, then the data. What it leaves behind is freed when it ends. */
-typedef struct block { struct block *next, **link; void *raw; uint32_t bytes; } block_t;
-static block_t *blocks;
-void *plat_alloc(uint32_t n, uint32_t align) {
-    if (align < 8) align = 8;
-    if (n > 0x02000000) return NULL;
-    uint8_t *raw = frank_psram_malloc(n + align + sizeof(block_t));
-    if (!raw) return NULL;
-    block_t *b = (block_t *)(((uintptr_t)raw + sizeof(block_t) + align - 1) & ~(uintptr_t)(align - 1)) - 1;
-    *b = (block_t){ blocks, &blocks, raw, n };
-    if (blocks) blocks->link = &b->next;
-    blocks = b;
-    return b + 1;
-}
-void plat_free(void *p) {
-    block_t *b = (block_t *)p - 1;
-    *b->link = b->next;
-    if (b->next) b->next->link = b->link;
-    free(b->raw);
-}
-uint32_t plat_size(const void *p) { return ((const block_t *)p - 1)->bytes; }
 void plat_debug(const char *s) { fputs(s, stdout); }
-uint32_t plat_ticks(void) { return to_ms_since_boot(get_absolute_time()); }
-uint32_t plat_memory(uint32_t *left) { *left = frank_psram_free(); return frank_psram_size(); }
+static volatile bool paused;                    /* the program's time stands still too */
+static uint32_t paused_at, pauses;
+uint32_t plat_ticks(void) { return paused ? paused_at : to_ms_since_boot(get_absolute_time()) - pauses; }
 DWORD get_fattime(void) { return ce_fat_time(); }       /* instead of murr's: a fixed one */
 uint32_t plat_tick_clocks(void) { return clock_get_hz(clk_sys) / 1000; }
 
@@ -98,6 +80,18 @@ static bool rom_wanted(uint32_t pc) {
     return true;
 }
 
+/* A Win key while a program runs: the windows, over what it shows */
+void plat_paused(void) {
+    mpu_on(false);
+    paused_at = plat_ticks();
+    paused = true;
+    bool ends = ui_over_program();
+    pauses = to_ms_since_boot(get_absolute_time()) - paused_at;
+    paused = false;
+    mpu_on(true);
+    if (ends) xlat_exit(0);
+}
+
 /* What the board was doing, over a restart: main() says it. */
 enum { LAST = 0x50584131, NOTHING = 0, LOADING, RUNNING };
 static struct { uint32_t magic, stage, faults; char program[64]; ce_fault_t fault; } last __attribute__((section(".uninitialized_data.last")));
@@ -108,7 +102,9 @@ static void last_is(uint32_t stage, const char *program) {
     last.stage = stage;
 }
 static void show_fault(const ce_fault_t *f) {
-    printf("%s near %08lx: address %08lx, cfsr %08lx\n", f->cfsr & CE_STACK_FULL ? "the program's stack is full" : "wrong address, the program's code",
+    bool api = f->guest - XIP_BASE < (uint32_t)(uintptr_t)__flash_binary_end - XIP_BASE;
+    printf("%s near %08lx: address %08lx, cfsr %08lx\n", f->cfsr & CE_STACK_FULL ? "the program's stack is full" :
+           api ? "wrong address given to an API function" : "wrong address, the program's code",
            (unsigned long)f->guest, (unsigned long)f->address, (unsigned long)f->cfsr);
     for (int i = 0; i < 16; i++) printf(" r%d=%08lx%s", i, (unsigned long)f->r[i], i % 5 == 4 || i == 15 ? "\n" : "");
 }
@@ -118,7 +114,7 @@ bool __attribute__((used)) low_fault(uint32_t *frame, uint32_t *r4_11, uint32_t 
         scb_hw->cfsr = 0xff;                    /* MemManage's bits: write one to clear */
         return true;
     }
-    bool ends = ce_fault(frame, r4_11, exc_return, &last.fault);
+    bool ends = !paused && ce_fault(frame, r4_11, exc_return, &last.fault);
     last.faults = last.stage == RUNNING;
     if (!ends) mpu_hw->ctrl = 0;                /* the restart needs the boot ROM */
     return ends;
@@ -254,23 +250,27 @@ static void cmd_run(const char *line) {
         if (!list(path, true)) printf("none\n");
         return;
     }
+    memory_reset();
     xlat_set_low(0, 0, 0);
     xlat_clear_const();
     xlat_flush();
     xlat_stats = (xlat_stats_t){ 0 };
     ce_missing_init();
-    ce_loader_t l = { &f, file_read, plat_alloc, plat_free, ce_import };
+    ce_loader_t l = { &f, file_read, plat_alloc, plat_free, ce_import, memory_rom, memory_rom_write, frank_sram_malloc(CE_ROM_BLOCK) };
     ce_module_t m;
     repeating_timer_t t;
     add_repeating_timer_ms(8, alive, NULL, &t);
     last_is(LOADING, path);
     ce_error_t e = ce_load(&l, &m);
     f_close(&f);
+    memory_rom_end();
+    free(l.block);
     uint32_t stack_bytes = e == CE_OK ? ce_stack_size(m.stack) : 0;
     uint8_t *stack = e == CE_OK ? plat_alloc(stack_bytes, 8) : NULL;
     if (stack) {
-        printf("%s at %08lx (%08lx), %lu bytes, %lu imports missing\n", path, (unsigned long)m.host,
-               (unsigned long)m.base, (unsigned long)m.size, (unsigned long)ce_missing_imports);
+        printf("%s at %08lx (%08lx), %lu bytes, %lu of them in flash; %lu imports missing\n", path, (unsigned long)m.host,
+               (unsigned long)m.base, (unsigned long)m.size, (unsigned long)m.rom, (unsigned long)ce_missing_imports);
+        xlat_set_code(m.rom ? m.host : PSRAM, PSRAM + frank_psram_size());
         ce_process_init(&m, wpath, args);
         last.stage = RUNNING;
         mpu_on(true);
@@ -278,7 +278,10 @@ static void cmd_run(const char *line) {
         uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + stack_bytes, args, 5);
         t0 = time_us_32() - t0;
         mpu_on(false);
-        if (last.faults) show_fault(&last.fault);
+        if (last.faults) {
+            show_fault(&last.fault);
+            card_mount();                       /* it may have been in the middle of reading it */
+        }
         const xlat_stats_t *s = &xlat_stats;
         printf("exit code %ld, %lu us; %lu misses, %lu traps, %lu low\n", (long)code, (unsigned long)t0,
                (unsigned long)s->dispatch_miss, (unsigned long)s->traps, (unsigned long)s->low_traps);
@@ -286,7 +289,7 @@ static void cmd_run(const char *line) {
                (unsigned long)s->guest_insns, (unsigned long)s->host_insns, (unsigned long)s->host_bytes, (unsigned long)s->flushes);
     } else if (e != CE_OK) printf("%s: cannot load, error %d\n", path, e);
     else printf("no memory for the stack\n");
-    while (blocks) plat_free(blocks + 1);
+    memory_reset();
     last_is(NOTHING, NULL);
     cancel_repeating_timer(&t);
 }
@@ -308,8 +311,7 @@ int main(void) {
 
     ce_clock_set(__DATE__, __TIME__);
     xlat_init(arena, sizeof arena);
-    xlat_set_native(XIP_BASE, XIP_BASE + PICO_FLASH_SIZE_BYTES);
-    xlat_set_code(PSRAM, PSRAM + frank_psram_size());
+    xlat_set_native(XIP_BASE, (uint32_t)(uintptr_t)__flash_binary_end);
     exception_set_exclusive_handler(MEMMANAGE_EXCEPTION, isr_low_window);
     exception_set_exclusive_handler(BUSFAULT_EXCEPTION, isr_low_window);
     exception_set_exclusive_handler(USAGEFAULT_EXCEPTION, isr_low_window);

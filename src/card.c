@@ -13,6 +13,7 @@
 #include "pico/stdlib.h"
 
 #include "card.h"
+#include "ce.h"
 
 #include "ff.h"
 #include "diskio.h"
@@ -24,11 +25,13 @@ bool card_mount(void) {
     card_state = CARD_OUT;
     if (frank_sd_mount() != FR_OK) return false;
     card_state = CARD_HERE;
+    ce_files_back();
     if (f_mkdir("/PXA") == FR_OK) printf("a new folder on the card for programs: /PXA\n");
     card_folder = f_chdir("/PXA") == FR_OK ? "/PXA/" : "/";
     return true;
 }
 void card_eject(void) {
+    ce_files_away();
     f_mount(NULL, "", 0);
     card_state = CARD_OUT;
 }
@@ -61,6 +64,7 @@ bool card_to_computer(void) {
     if (card_state != CARD_HERE) return false;
     LBA_t n = 0;
     if (disk_ioctl(0, GET_SECTOR_COUNT, &n) != RES_OK || !n) return false;
+    ce_files_away();
     f_mount(NULL, "", 0);
     sectors = (uint32_t)n;
     ejected = false;

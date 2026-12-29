@@ -122,6 +122,7 @@ def main():
     secs = [(b'.text', text, 0x60000020), (b'.rdata', rdata, 0x40000040), (b'.data', (data[0], bss[0] + bss[1] - data[0], data[2]), 0xc0000040)]
     dirs = [(0, 0)] * 16
     dirs[1] = (imp - BASE, 40)
+    dirs[12] = (iat - BASE, len(need) * 4)
     if a.reloc:
         pages, r = {}, bytearray()
         for w in sorted(e.abs32()):

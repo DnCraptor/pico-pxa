@@ -12,6 +12,7 @@ typedef struct {
     uint32_t host;              /* where the image is */
     uint32_t base;              /* its address for the program: `host`, or 0x00010000 of a fixed EXE */
     uint32_t size;              /* what is in memory: .reloc and debug sections are not */
+    uint32_t rom;               /* so many bytes of it, the first ones, are in flash */
     uint32_t entry;             /* bit 0: Thumb code */
     uint32_t stack;             /* the reserve the header asks for */
     uint32_t edata, edata_size; /* offsets in the image, 0: none */
@@ -28,9 +29,17 @@ typedef struct {
     void (*free)(void *p);
     /* The address of an import: name is NULL for one by ordinal. 0: not there. */
     uint32_t (*import)(const char *dll, uint32_t ordinal, const char *name);
+    /* A large EXE may start in flash. rom: where to put an image whose first `fixed` bytes, whole blocks,
+     * never change and go there, with memory for the `rest` right behind them; 0: not there.
+     * rom_write: a block that differs, from the buffer `block`; false: the flash fails.
+     * block NULL: no flash. */
+    uint32_t (*rom)(uint32_t fixed, uint32_t rest);
+    bool (*rom_write)(uint32_t at, const void *block);
+    void *block;
 } ce_loader_t;
+enum { CE_ROM_BLOCK = 65536 };
 
-typedef enum { CE_OK, CE_READ, CE_NOT_PE, CE_NOT_ARM, CE_BAD, CE_MEMORY } ce_error_t;
+typedef enum { CE_OK, CE_READ, CE_NOT_PE, CE_NOT_ARM, CE_BAD, CE_MEMORY, CE_FLASH } ce_error_t;
 
 /* Loads, relocates and binds. A fixed EXE gets the translator's low window: there is one. */
 ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m);

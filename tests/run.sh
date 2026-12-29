@@ -33,7 +33,7 @@ I="-I../src/xlat -I../src/ce -Im33 -DARENA_KB=${ARENA_KB:-160} ${DEFS:-}"
 build_elf() { $M $I -T m33/link.ld m33/elf.c $X -o "$B/xlat.elf" -lc -lgcc; }
 FAT=../frank-sdk/drivers/storage/fatfs                  # git submodule update --init
 build_fat() { $M -w -c $FAT/ff.c -o "$B/ff.o"; $M -w -c $FAT/ffunicode.c -o "$B/ffunicode.o"; }
-build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
+build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
 
 m33() { # harness program [arguments, "" for none]
     qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0 \
@@ -47,7 +47,8 @@ esac
 build_elf & P1=$!
 build_ce ce & P2=$!
 # Threads change after some thousand instructions, a "millisecond" is 5050 long, the arena is small
-[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1" & P3=$!
+# and the program is stopped for the menus, with its files closed, again and again
+[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1 -DPAUSE_EVERY=61" & P3=$!
 wait $P1; wait $P2; wait $P3
 if [ -n "$MODE" ]; then
     # Rounds 2 to 5, so that starting and translating do not count. The timer: 50 instructions.
@@ -104,6 +105,11 @@ one_copy() { # large blocks: src/ce/block.c
     if grep -q ': 0 bytes wrong' "$B/copy.out" && grep -q '^\[xlat\] 259 copies' "$B/copy.out"; then echo "ok   copy  $(grep wrong "$B/copy.out")"
     else echo "FAIL copy"; cat "$B/copy.out"; return 1; fi
 }
+one_flash() { # an EXE whose first part goes into flash
+    python3 ../tools/cepe.py -o "$B/flash.exe" ce/flash.c && timeout 60 bash -c "m33 ce '$B/flash.exe'" > "$B/flash.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/flash.out" && grep -q '^\[ce\] 00040000 bytes in flash, 4 blocks written, then 0' "$B/flash.out"; then echo "ok   flash  $(grep right "$B/flash.out")"
+    else echo "FAIL flash"; cat "$B/flash.out"; return 1; fi
+}
 one_threads() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/threads.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
@@ -124,13 +130,13 @@ one_files() { # name harness [--reloc]: twice with the same card, on which the r
 }
 one_fault() { # the program ends, its file is closed, and the next one runs
     python3 ../tools/cepe.py -o "$B/fault.exe" ce/fault.c && rm -f "$B/fault.exe.img" && truncate -s 2M "$B/fault.exe.img" || return 1
-    for i in 1 2 3 4 5 6 7 0; do timeout 60 bash -c "m33 ce '$B/fault.exe' $i" || true; done > "$B/fault.out" 2>&1
+    for i in 1 2 3 4 5 6 7 8 0; do timeout 60 bash -c "m33 ce '$B/fault.exe' $i" || true; done > "$B/fault.out" 2>&1
     if grep '^the last\|^exit' "$B/fault.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/fault.got"; then echo "ok   fault  $(grep -c '^fault: ' "$B/fault.out") faults"
     else echo "FAIL fault"; cat "$B/fault.got" "$B/fault.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_threads one_files one_fault one_window one_wave
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_wave
 export B G LOW HIGH CASES
-{ echo one_prog; echo one_copy; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+{ echo one_prog; echo one_copy; echo one_flash; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
   echo one_wave wave ce; echo one_wave wave-moved ce --reloc

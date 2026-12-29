@@ -5,7 +5,8 @@
  * The program's screen is 5-6-5 in SRAM: 150 KB, but only while there is a program with windows.
  * Core 1 makes 4-4-4 of a line at a time (convert(), in the line's interrupt: it and all it reads
  * in SRAM), murr doubles it. The bits that get lost come back as a pattern of 2x2 output pixels.
- * The pointer is drawn into the line, never into the program's picture.
+ * The pointer is drawn into the line, never into the program's picture. A menu's window takes whole
+ * lines, 640 pixels in the text's palette.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@ enum { OUT_W = 640, OUT_H = 480 };
 bool screen_portrait;
 static uint16_t *frame;
 static uint32_t width, height;
+static volatile bool menu;
 
 typedef struct { uint8_t x, y; uint16_t black[16], white[16]; } shape_t;       /* x, y: its tip; bit 15 is left */
 static const shape_t __not_in_flash("pointer") shapes[] = {
@@ -41,6 +43,14 @@ static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_
     static const uint32_t __not_in_flash("dither") pattern[2] = { 0x08410000, 0x00200861 };
     (void)sub;
     if (row >= OUT_H) return;
+    if (menu) {
+        const uint8_t *text = terminal_window(row);
+        out->px = text;                         /* NULL: black, beside a picture that is not as wide as the lines now */
+        out->w = OUT_W;
+        out->fmt = FRANK_PX_PAL8;
+        out->xscale = 1;
+        if (text || width != OUT_W / 2) return;
+    }
     uint32_t y = row * height / OUT_H, *to = (uint32_t *)terminal_lines[row & 3], add = pattern[row & 1];
     const uint32_t *from = (const uint32_t *)(frame + y * width);
     out->px = to;
@@ -66,8 +76,12 @@ static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_
 
 bool screen_on(void) { return frame; }
 void plat_screen_size(int32_t *w, int32_t *h) {
-    *w = screen_portrait ? 240 : 320;
-    *h = screen_portrait ? 320 : 240;
+    bool portrait = frame ? width < height : screen_portrait;   /* the setting may have changed since */
+    *w = portrait ? 240 : 320;
+    *h = portrait ? 320 : 240;
+}
+static void show(int16_t w) {                   /* so wide, in the middle */
+    frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = 1 });
 }
 bool plat_screen(plat_screen_t *s) {
     plat_screen_size(&s->w, &s->h);
@@ -84,15 +98,24 @@ bool plat_screen(plat_screen_t *s) {
     pointer.shape = 0;
     input_start();
     frame = p;
-    int16_t w = screen_portrait ? OUT_H * 3 / 4 : OUT_W;    /* three pixels for two, or two for one */
-    frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = 1 });
+    menu = false;
+    show(s->w < s->h ? OUT_H * 3 / 4 : OUT_W);  /* three pixels for two, or two for one */
     frank_video_set_line_callback(convert);
     return true;
+}
+void screen_menu(bool open) {
+    if (!frame) return;
+    if (!open) menu = false;
+    if (width < height) {
+        show(open ? OUT_W : OUT_H * 3 / 4);
+        if (open) sleep_ms(40);                 /* it is from the next frame on: no line wider than its place */
+    }
+    menu = open;
 }
 void plat_screen_end(void) {
     if (!frame) return;
     frank_video_set_line_callback(NULL);        /* the text again */
-    frank_video_set_window(&(frank_window_t){ .w = OUT_W, .h = OUT_H, .yscale = 1 });
+    show(OUT_W);
     sleep_us(200);                              /* core 1 may still be at a line */
     free(frame);
     frame = NULL;

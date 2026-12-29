@@ -15,14 +15,35 @@ static uint8_t arena[ARENA_KB * 1024] __attribute__((aligned(8)));
 
 /* ---- the platform ---- */
 
-/* First fit over the "PSRAM"; a block: its size with the header, bit 0: taken, and its user's */
-#define HEAP_LO 0x80100000u
-#define HEAP_HI (HEAP_LO + 8092 * 1024u)    /* as much as on the board */
-#define DISK 0x80d00000u
+/* First fit over the "PSRAM"; a block: its size with the header, bit 0: taken, and its user's.
+ * As on the board (src/memory.c), a large EXE starts in "flash", right before the "PSRAM". */
+#define FLASH_LO 0x80100000u
+#define FLASH_HI 0x80800000u
+#define POOL_LO FLASH_HI
+#define HEAP_HI (POOL_LO + 7936 * 1024u)
+#define SCREEN 0x38000000u
+#define DISK 0x38200000u
 #define DISK_BYTES 0x200000u
 typedef struct { uint32_t size, want; } block_t;
 
-static void heap_init(void) { *(block_t *)HEAP_LO = (block_t){ HEAP_HI - HEAP_LO, 0 }; }
+static uint32_t HEAP_LO = POOL_LO, rom_blocks, used, most;      /* bytes in blocks: now, at most */
+static void heap_init(void) { *(block_t *)HEAP_LO = (block_t){ HEAP_HI - HEAP_LO, 0 }; used = most = 0; }
+static uint32_t rom(uint32_t fixed, uint32_t rest) {
+    HEAP_LO = fixed ? POOL_LO + ((rest + 15) & ~15u) : POOL_LO;
+    heap_init();
+    return fixed ? FLASH_HI - fixed : 0;
+}
+static bool rom_write(uint32_t at, const void *block) {
+    if (at & 0xffff || at < FLASH_LO || at >= FLASH_HI) { sayf("flash: %x is no block\n", at); quit(5); }
+    memcpy((void *)(uintptr_t)at, block, CE_ROM_BLOCK);
+    rom_blocks++;
+    return true;
+}
+static uint32_t sum(uint32_t from, uint32_t to) {
+    uint32_t s = 0;
+    for (; from < to; from += 4) s = (s << 1 | s >> 31) ^ *(uint32_t *)(uintptr_t)from;
+    return s;
+}
 void *plat_alloc(uint32_t n, uint32_t align) {
     uint32_t need = ((n + 7) & ~7u) + sizeof(block_t);
     if (n > HEAP_HI - HEAP_LO) return NULL;
@@ -38,11 +59,14 @@ void *plat_alloc(uint32_t n, uint32_t align) {
                 if (at != p) { b->size = at - p; b = (block_t *)(uintptr_t)at; size -= at - p; }
                 if (size - need >= 16) { ((block_t *)(uintptr_t)(at + need))->size = size - need; size = need; }
                 *b = (block_t){ size | 1, n };
+                used += size;
+                if (used > most) most = used;
                 return b + 1;
             }
         }
         p += size;
     }
+    sayf("no memory for %u bytes\n", n);
     return NULL;
 }
 static block_t *block(const void *p) {
@@ -50,7 +74,7 @@ static block_t *block(const void *p) {
     if ((uintptr_t)p < HEAP_LO || (uintptr_t)p >= HEAP_HI || !(b->size & 1)) { sayf("heap: %x is not a block\n", (uint32_t)(uintptr_t)p); quit(5); }
     return b;
 }
-void plat_free(void *p) { block(p)->size &= ~1u; }
+void plat_free(void *p) { used -= block(p)->size &= ~1u; }
 uint32_t plat_size(const void *p) { return block(p)->want; }
 uint32_t plat_memory(uint32_t *left) {
     *left = 0;
@@ -61,7 +85,15 @@ void plat_debug(const char *s) { say(s); }
 #ifndef MS                                              /* clocks (50 instructions each) in a "millisecond" */
 #define MS 20000
 #endif
-uint32_t plat_ticks(void) { return ticks() / MS; }
+static bool paused;
+static uint32_t paused_at, pauses;
+uint32_t plat_ticks(void) {
+#ifdef PAUSE_EVERY
+    static uint32_t n;                          /* the scheduler's tick asks each time */
+    if (++n % PAUSE_EVERY == 0) ce_pause();
+#endif
+    return paused ? paused_at : ticks() / MS - pauses;
+}
 uint32_t plat_tick_clocks(void) { return MS; }
 
 /* ---- the screen, the keyboard, the mouse ---- */
@@ -70,7 +102,6 @@ uint32_t plat_tick_clocks(void) { return MS; }
 #define SCREEN_W 320
 #define SCREEN_H 240
 #endif
-#define SCREEN 0x80b00000u
 static uint32_t scratch[PLAT_SCRATCH / 4];
 static bool screen;
 static uint32_t cursor[3];
@@ -99,7 +130,7 @@ static void picture(const char *name, uint32_t n) {             /* the pixels, 5
     sayf("[screen] %s at %u ms, %s, pointer %u at %u, %u\n", path, plat_ticks(), screen ? "in use" : "not in use", cursor[0], cursor[1], cursor[2]);
 }
 /* A line: the time in ms, then: mouse X Y BUTTONS; key VK (pressed and released); down VK; up VK;
- * shot FILE; end CODE. VK in hexadecimal. A line whose time is +N comes N ms after the one before. */
+ * shot FILE; pause; end CODE. VK in hexadecimal. A line whose time is +N comes N ms after the one before. */
 void plat_input_poll(void) {
     static bool inside;
     static uint32_t last;
@@ -124,6 +155,7 @@ void plat_input_poll(void) {
         else if (!strncmp(what, "down", 4)) ce_input_key(vk, true);
         else if (!strncmp(what, "up", 2)) ce_input_key(vk, false);
         else if (!strncmp(what, "shot", 4)) picture(arg, strcspn(arg, "\r\n"));
+        else if (!strncmp(what, "pause", 5)) ce_pause();
         else if (!strncmp(what, "end", 3)) { inside = false; xlat_exit(vk); }
     }
     inside = false;
@@ -141,6 +173,7 @@ static void script_open(const char *program) {
 /* ---- the card: 2 MB of memory. A file PROGRAM.img on the PC, if it is there, is its contents;
  * a larger one is the card itself. ---- */
 
+static FATFS fs;
 static uint32_t image, disk_bytes = DISK_BYTES;         /* that file */
 static DRESULT direct(uint32_t op, const void *p, LBA_t at, UINT n) {
     uint32_t seek[2] = { image, (uint32_t)at * 512 }, a[3] = { image, (uint32_t)(uintptr_t)p, n * 512 };
@@ -171,7 +204,6 @@ void sdcard_led_tag(const void *f, const char *path) { (void)f; (void)path; }   
 void sdcard_led_untag(const void *f) { (void)f; }
 void sdcard_led_set_active(const void *f) { (void)f; }
 static void card_open(const char *program) {
-    static FATFS fs;
     char name[200];
     memset((void *)(uintptr_t)DISK, 0, DISK_BYTES);
     strncpy(name, program, sizeof name - 5);
@@ -194,6 +226,25 @@ static void card_close(void) {
     if (image == ~0u) return;
     if (disk_bytes == DISK_BYTES) direct(5, (void *)(uintptr_t)DISK, 0, DISK_BYTES / 512);
     semihost(2, &image);
+}
+
+/* The program stands still for 5 ms, and the card is away: "pause" in FILE.input, or again and
+ * again with PAUSE_EVERY */
+static uint32_t n_paused;
+void plat_paused(void) {
+    uint32_t sp;
+    __asm__ volatile("mrs %0, control" : "=r"(sp));
+    if (sp & 2 || paused) { sayf("[pause] not on the main stack\n"); quit(5); }
+    paused_at = plat_ticks();
+    paused = true;
+    ce_files_away();
+    f_mount(NULL, "", 0);
+    while (ticks() / MS - pauses - paused_at < 5) { }
+    if (f_mount(&fs, "", 1) != FR_OK) { sayf("no card any more\n"); quit(2); }
+    ce_files_back();
+    pauses = ticks() / MS - paused_at;
+    paused = false;
+    n_paused++;
 }
 
 /* ---- the program's file ---- */
@@ -254,9 +305,18 @@ int main(void) {
     xlat_init(arena, sizeof arena);
     xlat_set_native((uint32_t)(uintptr_t)__code_start, (uint32_t)(uintptr_t)__code_end);
     ce_missing_init();
-    ce_loader_t l = { (void *)(uintptr_t)f, file_read, plat_alloc, plat_free, ce_import };
+    static uint32_t rom_block[CE_ROM_BLOCK / 4];
+    ce_loader_t l = { (void *)(uintptr_t)f, file_read, plat_alloc, plat_free, ce_import, rom, rom_write, rom_block };
     ce_module_t m;
+    memset((void *)(uintptr_t)FLASH_LO, 0xff, FLASH_HI - FLASH_LO);
     ce_error_t e = ce_load(&l, &m);
+    if (e == CE_OK && m.rom) {                          /* the second time nothing is written */
+        uint32_t n = rom_blocks;
+        e = ce_load(&l, &m);
+        sayf("[ce] %x bytes in flash, %u blocks written, then %u\n", m.rom, n, rom_blocks - n);
+        if (rom_blocks != n || n != m.rom >> 16) quit(5);
+    }
+    uint32_t rom_sum = sum(m.host, m.host + m.rom);
     if (e != CE_OK) { sayf("cannot load: %u\n", e); quit(2); }
     sayf("[ce] at %x, for the program %x, %x bytes, entry %x, %u imports missing\n", m.host, m.base, m.size, m.entry, ce_missing_imports);
 
@@ -273,12 +333,15 @@ int main(void) {
     stats();
     quit(0);
 #endif
-    xlat_set_code(HEAP_LO, HEAP_HI);
+    xlat_set_code(FLASH_LO, HEAP_HI);
     uint32_t stack_bytes = ce_stack_size(m.stack), stack = (uint32_t)(uintptr_t)plat_alloc(stack_bytes, 8);
     if (!stack) { say("no memory for the stack\n"); quit(2); }
     uint32_t code = ce_process_run(stack, stack + stack_bytes, args, 5);
     if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
     card_close();
+    if (sum(m.host, m.host + m.rom) != rom_sum) { sayf("the flash was written to\n"); quit(5); }
+    sayf("[ce] at most %u of %u KB in use\n", most >> 10, (HEAP_HI - HEAP_LO) >> 10);
+    if (n_paused) sayf("[xlat] %u pauses\n", n_paused);
     sayf("exit code %u\n", code);
     extern uint32_t block_passed;
     if (block_passed) sayf("[xlat] %u copies went past the cache\n", block_passed);

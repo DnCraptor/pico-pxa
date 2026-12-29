@@ -6,6 +6,8 @@
  * its relocations) is relocated to where it is: guest address = host address. An EXE linked
  * without them, as is usual on CE, stays at 0x00010000 for the program: xlat_set_low().
  *
+ * The leading sections of a large fixed EXE, if they are read-only, go into flash (docs, section 7).
+ *
  * What cannot change once the program runs is told to the translator: sections that are read-only
  * or code, and the import tables, which Microsoft's linker puts at the start of .data.
  */
@@ -27,6 +29,9 @@ typedef struct {
 #define SEC_DISCARD 0x02000000u
 #define SEC_WRITE   0x80000000u
 #define MAX_SECTIONS 24
+#ifndef CE_ROM_LEAST
+#define CE_ROM_LEAST (1024 * 1024)  /* bytes: less is not worth the flash's wear */
+#endif
 
 static inline bool inside(const ce_module_t *m, uint32_t rva, uint32_t n) { return rva <= m->size && n <= m->size - rva; }
 static inline void *at(const ce_module_t *m, uint32_t rva) { return (void *)(uintptr_t)(m->host + rva); }
@@ -38,6 +43,26 @@ static const char *text(const ce_module_t *m, uint32_t rva) {
     if (!inside(m, rva, 1)) return NULL;
     const char *s = at(m, rva);
     return memchr(s, 0, m->size - rva) ? s : NULL;
+}
+
+/* The image's bytes [rva, rva + n), as the file has them */
+static bool read_image(const ce_loader_t *l, const section_t *s, uint32_t n_sec, uint32_t rva, uint32_t n, uint8_t *to) {
+    memset(to, 0, n);
+    for (; n_sec--; s++) {
+        uint32_t end = s->rva + (s->vsize && s->vsize < s->raw ? s->vsize : s->raw), lo = s->rva > rva ? s->rva : rva;
+        if (end > rva + n) end = rva + n;
+        if (!(s->flags & SEC_DISCARD) && lo < end && !l->read(l->file, s->off + lo - s->rva, to + lo - rva, end - lo)) return false;
+    }
+    return true;
+}
+
+/* The first m->rom bytes to their place in flash. It is mostly there already, from the last time. */
+static ce_error_t to_flash(const ce_loader_t *l, const ce_module_t *m, const section_t *sec, uint32_t n_sec) {
+    for (uint32_t rva = 0; rva < m->rom; rva += CE_ROM_BLOCK) {
+        if (!read_image(l, sec, n_sec, rva, CE_ROM_BLOCK, l->block)) return CE_READ;
+        if (memcmp(at(m, rva), l->block, CE_ROM_BLOCK) && !l->rom_write(m->host + rva, l->block)) return CE_FLASH;
+    }
+    return CE_OK;
 }
 
 /* The relocations are read from the file a piece at a time and never kept. */
@@ -79,7 +104,7 @@ static ce_error_t bind(const ce_loader_t *l, ce_module_t *m, dir_t dir) {
         uint32_t from = desc[0] ? desc[0] : desc[4], to = desc[4], n = 0;
         if (!dll || (from | to) & 3) return CE_BAD;
         for (;; n++) {
-            if (!inside(m, from + n * 4, 4) || !inside(m, to + n * 4, 4)) return CE_BAD;
+            if (!inside(m, from + n * 4, 4) || !inside(m, to + n * 4, 4) || to < m->rom) return CE_BAD;
             uint32_t v = *(uint32_t *)at(m, from + n * 4), a;
             if (!v) break;
             const char *name = NULL;
@@ -131,20 +156,24 @@ ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m) {
     if (m->fixed && (m->dll || linked & 0xffff || linked + m->size > 0x02000000)) return CE_BAD;
     if (!m->size || entry >= m->size) return CE_BAD;
 
-    m->host = (uint32_t)(uintptr_t)l->alloc(m->size, m->fixed ? 0x10000 : 32);
+    ce_error_t e = CE_OK;
+    if (m->fixed && l->block && dir[12].size) {       /* what the loader writes, the import table, is not for flash */
+        m->rom = dir[12].rva < m->size ? dir[12].rva : m->size;
+        for (uint32_t i = 0; i < n_sec; i++) if (sec[i].flags & SEC_WRITE && sec[i].rva < m->rom) m->rom = sec[i].rva;
+        m->rom &= ~(CE_ROM_BLOCK - 1u);
+        if (m->rom >= CE_ROM_LEAST && (m->host = l->rom(m->rom, m->size - m->rom))) {
+            e = to_flash(l, m, sec, n_sec);
+            if (e == CE_FLASH) { m->host = l->rom(0, 0); e = CE_OK; }
+        }
+        if (!m->host) m->rom = 0;
+    }
+    if (!m->host) m->host = (uint32_t)(uintptr_t)l->alloc(m->size, m->fixed ? 0x10000 : 32);
     if (!m->host) return CE_MEMORY;
     m->base = m->fixed ? linked : m->host;
-    ce_error_t e = CE_OK;
-    memset((void *)(uintptr_t)m->host, 0, m->size);
-    for (uint32_t i = 0; i < n_sec && e == CE_OK; i++) {
-        section_t *s = &sec[i];
-        if (s->flags & SEC_DISCARD) continue;
-        uint32_t n = s->vsize && s->vsize < s->raw ? s->vsize : s->raw;
-        if (n && !l->read(l->file, s->off, at(m, s->rva), n)) e = CE_READ;
-    }
+    if (e == CE_OK && !read_image(l, sec, n_sec, m->rom, m->size - m->rom, at(m, m->rom))) e = CE_READ;
     if (e == CE_OK && !m->fixed && m->host != linked) e = relocate(l, m, reloc_off, reloc.size, m->host - linked);
     if (e == CE_OK) e = bind(l, m, dir[1]);
-    if (e != CE_OK) { l->free((void *)(uintptr_t)m->host); return e; }
+    if (e != CE_OK) { if (!m->rom) l->free((void *)(uintptr_t)m->host); return e; }
 
     for (uint32_t i = 0; i < n_sec; i++) {
         section_t *s = &sec[i];
