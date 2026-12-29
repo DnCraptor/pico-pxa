@@ -117,18 +117,6 @@ set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/board_name.h")
 set_source_files_properties(${FRANK_SDK_DIR}/drivers/input/ps2/ps2.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/ps2_mouse.h")
-# murr before its PS/2 mouse kept in step with the packets (src/ps2_mouse.h) and had the wheel's sign
-# of the others (src/input.c). A patch there is seen by the next build.
-set(MURR_INPUT ${FRANK_SDK_DIR}/drivers/input)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MURR_INPUT}/ps2/ps2.c ${MURR_INPUT}/frank_input.c)
-file(STRINGS ${MURR_INPUT}/ps2/ps2.c PS2_FAILSAFE REGEX "FAILSAFE")
-if(PS2_FAILSAFE)
-    set_source_files_properties(${MURR_INPUT}/ps2/ps2.c PROPERTIES COMPILE_DEFINITIONS PS2_FAILSAFE=1)
-endif()
-file(STRINGS ${MURR_INPUT}/frank_input.c PS2_WHEEL REGEX "w \\+= pw;")
-if(PS2_WHEEL)
-    set_source_files_properties(src/input.c PROPERTIES COMPILE_DEFINITIONS PS2_WHEEL_REVERSED=1)
-endif()
 if(FRANK_CONSOLE STREQUAL "usb" AND FRANK_USB_HOST STREQUAL "none")     # Win+F10: src/card.c
     target_compile_definitions(pico_pxa PRIVATE PXA_USB_DISK=1 CFG_TUD_MSC=1 CFG_TUD_MSC_EP_BUFSIZE=4096)
     target_link_options(pico_pxa PRIVATE -Wl,--wrap=tud_descriptor_configuration_cb)

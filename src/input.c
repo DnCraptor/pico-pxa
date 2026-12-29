@@ -155,9 +155,6 @@ void input_mouse(void) {
         buttons = now;
         dx = scaled(&left.x, dx, MOUSE_SLOWER);
         dy = scaled(&left.y, -dy, MOUSE_SLOWER);        /* murr has it upwards */
-#if PS2_WHEEL_REVERSED && !FRANK_USB_HOST       /* a murr where towards the user is + with a PS/2 mouse */
-        wheel = -wheel;
-#endif
         ce_input_mouse(dx, dy, wheel, buttons | emulated);
     }
     emulate();
