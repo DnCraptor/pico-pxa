@@ -2,8 +2,8 @@
 
 Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulating the board:
 the program's own code is translated from ARMv5TE to Thumb-2 as it runs, and the API it calls is
-native code. So far: threads, files, a registry, windows, drawing and GAPI; no menus, dialogs or controls
-yet, and sound plays in silence.
+native code. So far: threads, files, a registry, windows, drawing, GAPI and sound; no menus, dialogs or controls
+yet.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
@@ -31,9 +31,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.51.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.51 to v0.52 for a small
-one, to v0.60 for a large one, to v1.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.60.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.60 to v0.61 for a small
+one, to v0.70 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -46,7 +46,7 @@ The keys, as in murm386; they work while a program runs too, and it stands still
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back |
-| Win+F11 | settings: the monitor, the programs' screen, the clocks of the RP2350 and the PSRAM, the mice (`\PXA\config.ini`) |
+| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the mice (`\PXA\config.ini`) |
 | Win+F12 | devices: the card, the USB disk, a program to run (or the end of the one that runs), a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 

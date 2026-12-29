@@ -1,18 +1,21 @@
 /*
- * pico-pxa: waveOut. The board's sound is still to come: blocks are played in silence, each in its
- * own time, and come back as from a sound card. Programs count on that: a game's clock is often the
- * sound's, and some do not check that there is a card.
+ * pico-pxa: waveOut. Each open device has a queue of blocks; ce_wave_mix(), an interrupt of the
+ * platform's, plays them all into one stream, and a thread per device, as in CE, gives the blocks
+ * back and calls the program.
  * SPDX-License-Identifier: MIT
  *
- * Each open device has a thread here, as in CE: it calls the program when a block is done.
+ * A block is back when its last sample is in the output's queue, some 30 ms before it is heard: a
+ * program with only two blocks has that long to write the next one. Without an output the time passes
+ * the same way. Many games' clock is the sound's, and some do not check that there is a card.
  */
+#include <arm_acle.h>
 #include <string.h>
 
 #include "gwe_api.h"
 
 typedef uint32_t u32;
 
-enum { INFINITE = -1, WHDR_DONE = 1, WHDR_PREPARED = 2, WHDR_INQUEUE = 0x10, WAVE_FORMAT_QUERY = 1,
+enum { INFINITE = -1, WHDR_DONE = 1, WHDR_PREPARED = 2, WHDR_LOOP = 4 | 8 /* begin, end: of one block only */, WHDR_INQUEUE = 0x10, WAVE_FORMAT_QUERY = 1,
        CALLBACK_WINDOW = 1, CALLBACK_THREAD, CALLBACK_FUNCTION, CALLBACK_EVENT = 5,       /* flags >> 16 */
        WOM_OPEN = 0x3bb, WOM_CLOSE, WOM_DONE,
        MMSYSERR_BADDEVICEID = 2, MMSYSERR_INVALHANDLE = 5, MMSYSERR_NOMEM = 7, MMSYSERR_NOTSUPPORTED = 8,
@@ -20,17 +23,69 @@ enum { INFINITE = -1, WHDR_DONE = 1, WHDR_PREPARED = 2, WHDR_INQUEUE = 0x10, WAV
 
 typedef struct { u32 data, length, recorded, user, flags, loops, next, reserved; } WAVEHDR;
 typedef struct { uint16_t tag, channels; u32 rate, bytes_per_second; uint16_t align, bits; } WAVEFORMAT;
+/* Not the program's list of headers: what an interrupt follows has to be ours. */
+typedef struct block { struct block *next; u32 header, frames, loops; const uint8_t *data; bool played; } block_t;
 typedef struct wave {
     struct wave *next;
-    u32 bytes_per_second, align, bits, callback, instance, kind;
-    u32 first, last;                            /* the blocks' headers, the program's addresses */
-    u32 wake;                                   /* an event: something has changed */
-    u32 since, done;                            /* since that tick, so many bytes have been played */
-    uint64_t total;
-    bool paused, closing;
+    u32 rate, align, bits, callback, instance, kind, volume;
+    block_t *first, *last;                      /* written and not yet given back */
+    u32 wake;                                   /* an event: a block has been played, or the end */
+    bool closing;
+    /* ce_wave_mix()'s; others lock() */
+    block_t *playing;                           /* NULL: all have been */
+    u32 at, phase, step;                        /* the next frame in it; 16.16: from `before` to `now`, a frame of the output */
+    int32_t before[2], now[2], gain[2];         /* gain: 0x8000 is 1 */
+    uint64_t frames;                            /* played since the start or the last reset */
+    bool paused, news;
 } wave_t;
 static wave_t *waves;                           /* their handles are their addresses */
 static u32 volume = 0xffffffff;
+volatile bool ce_wave_waits;
+
+/* ---- the interrupt ---- */
+
+static void next_block(wave_t *w) {
+    block_t *b = w->playing;
+    do { b->played = true; b = b->next; } while (b && !b->frames);
+    w->playing = b;
+    w->at = 0;
+    w->news = ce_wave_waits = true;
+}
+static inline void take(wave_t *w) {
+    block_t *b = w->playing;
+    int32_t l = 0, r = 0;
+    if (b) {
+        const uint8_t *p = b->data + w->at * w->align;
+        if (w->bits == 8) { l = (p[0] - 128) * 256; r = w->align == 2 ? (p[1] - 128) * 256 : l; }
+        else { const int16_t *q = (const int16_t *)p; l = q[0]; r = w->align == 4 ? q[1] : l; }
+        w->frames++;
+        if (++w->at == b->frames) { if (b->loops > 1) { b->loops--; w->at = 0; } else next_block(w); }
+    }
+    w->before[0] = w->now[0]; w->before[1] = w->now[1];
+    w->now[0] = l; w->now[1] = r;
+}
+static void mix(wave_t *w, u32 *to, u32 n) {
+    u32 phase = w->phase;
+    for (; n; n--, to++, phase += w->step) {
+        for (; phase >= 0x10000; phase -= 0x10000) take(w);
+        int32_t part = (int32_t)(phase >> 1);
+        int32_t l = w->before[0] + ((w->now[0] - w->before[0]) * part >> 15), r = w->before[1] + ((w->now[1] - w->before[1]) * part >> 15);
+        l = l * w->gain[0] >> 15;
+        r = r * w->gain[1] >> 15;
+        *to = (u32)__qadd16((int16x2_t)*to, (int16x2_t)(((u32)l & 0xffff) | (u32)r << 16));
+    }
+    w->phase = phase;
+}
+void ce_wave_mix(u32 *frames, u32 n) {
+    for (u32 i = 0; i < n; i++) frames[i] = 0;
+    for (wave_t *w = waves; w; w = w->next)
+        if (!w->paused && (w->playing || w->now[0] | w->now[1] | w->before[0] | w->before[1])) mix(w, frames, n);
+}
+void waves_wake(void) {
+    for (wave_t *w = waves; w; w = w->next) if (w->news) { w->news = false; ce_EventModify(w->wake, 3); }
+}
+
+/* ---- the program's side ---- */
 
 static wave_t *wave_of(u32 h) {
     wave_t *w = waves;
@@ -44,38 +99,31 @@ static void tell(const wave_t *w, u32 message, u32 header) {
     if (w->kind == CALLBACK_THREAD) ce_PostThreadMessageW(w->callback, message, h, header);
     if (w->kind == CALLBACK_EVENT) ce_EventModify(w->callback, 3);
 }
-static u32 give_back(const wave_t *w, u32 h) {  /* a block; the next one */
+static void give_back(const wave_t *w, u32 h) {
     WAVEHDR *header = G(WAVEHDR, h);
-    u32 next = header->next;
     header->flags = (header->flags & ~WHDR_INQUEUE) | WHDR_DONE;
     tell(w, WOM_DONE, h);
-    return next;
 }
-static u32 ms_of(const wave_t *w, u32 bytes) { return (u32)((uint64_t)bytes * 1000 / w->bytes_per_second); }
+static void set_gain(wave_t *w) {               /* left in the low half; the device's and its own */
+    w->gain[0] = (int32_t)((uint64_t)((volume & 0xffff) + 1) * ((w->volume & 0xffff) + 1) >> 17);
+    w->gain[1] = (int32_t)((uint64_t)((volume >> 16) + 1) * ((w->volume >> 16) + 1) >> 17);
+}
 
 static u32 player(u32 handle) {
     wave_t *w = (wave_t *)(uintptr_t)handle;
     while (!w->closing) {
-        u32 ms = (u32)INFINITE;
-        if (w->first && !w->paused) {
-            int32_t left = (int32_t)(w->since + ms_of(w, w->done + G(WAVEHDR, w->first)->length) - plat_ticks());
-            if (left <= 0) {
-                u32 h = w->first, n = G(WAVEHDR, h)->length;
-                w->first = G(WAVEHDR, h)->next;
-                w->total += n;
-                for (w->done += n; w->done >= w->bytes_per_second; w->done -= w->bytes_per_second) w->since += 1000;
-                give_back(w, h);
-                continue;
-            }
-            ms = (u32)left;
-        }
-        ce_WaitForSingleObject(w->wake, ms);
+        block_t *b = w->first;
+        if (b && b->played) {
+            u32 h = b->header;
+            w->first = b->next;
+            plat_free(b);
+            give_back(w, h);
+        } else ce_WaitForSingleObject(w->wake, (u32)INFINITE);
     }
     ce_CloseHandle(w->wake);
     plat_free(w);
     return 0;
 }
-static void restart(wave_t *w) { w->since = plat_ticks(); w->done = 0; ce_EventModify(w->wake, 3); }
 
 u32 ce_waveOutOpen(u32 to, u32 device, u32 format, u32 callback, u32 instance, u32 flags) {
     const WAVEFORMAT *f = G(const WAVEFORMAT, format);
@@ -85,13 +133,15 @@ u32 ce_waveOutOpen(u32 to, u32 device, u32 format, u32 callback, u32 instance, u
     wave_t *w = to ? plat_alloc(sizeof *w, 8) : NULL;
     if (!w) return to ? MMSYSERR_NOMEM : MMSYSERR_INVALPARAM;
     u32 align = f->channels * f->bits / 8, h = (u32)(uintptr_t)w;
-    *w = (wave_t){ .next = waves, .bytes_per_second = f->rate * align, .align = align, .bits = f->bits,
-                   .callback = callback, .instance = instance, .kind = flags >> 16 & 7, .wake = ce_CreateEventW(0, 0, 0, 0) };
+    *w = (wave_t){ .rate = f->rate, .align = align, .bits = f->bits, .step = (u32)(((uint64_t)f->rate << 16) / CE_WAVE_RATE), .phase = 0x10000,
+                   .volume = ~0u, .callback = callback, .instance = instance, .kind = flags >> 16 & 7, .wake = ce_CreateEventW(0, 0, 0, 0) };
+    set_gain(w);
     u32 thread = w->wake ? ce_CreateThread(0, 0, (u32)(uintptr_t)player, h, 0, 0) : 0;
     if (!thread) { if (w->wake) ce_CloseHandle(w->wake); plat_free(w); return MMSYSERR_NOMEM; }
     ce_CeSetThreadPriority(thread, 249);        /* the driver's in CE */
     ce_CloseHandle(thread);
-    waves = w;
+    w->next = waves;
+    waves = w;                                  /* the interrupt sees it whole */
     *G(u32, to) = h;
     tell(w, WOM_OPEN, 0);
     return 0;
@@ -107,40 +157,48 @@ u32 ce_waveOutUnprepareHeader(u32 h, u32 header, u32 size) {
 u32 ce_waveOutWrite(u32 h, u32 header, u32 size) {
     (void)size;
     wave_t *w = wave_of(h);
-    WAVEHDR *b = G(WAVEHDR, header);
+    WAVEHDR *p = G(WAVEHDR, header);
     if (!w) return MMSYSERR_INVALHANDLE;
-    if (!(b->flags & WHDR_PREPARED)) return WAVERR_UNPREPARED;
-    if (b->flags & WHDR_INQUEUE) return WAVERR_STILLPLAYING;
-    b->flags = (b->flags & ~WHDR_DONE) | WHDR_INQUEUE;
-    b->next = 0;
-    if (w->first) G(WAVEHDR, w->last)->next = header;
-    else {
-        w->first = header;                      /* after the last one at once, or it was silent for a while */
-        if ((int32_t)(plat_ticks() - w->since - ms_of(w, w->done)) > 20) restart(w);
-        else ce_EventModify(w->wake, 3);
+    if (!(p->flags & WHDR_PREPARED)) return WAVERR_UNPREPARED;
+    if (p->flags & WHDR_INQUEUE) return WAVERR_STILLPLAYING;
+    const uint8_t *data = G(const uint8_t, p->data);
+    if (p->length) { (void)*(const volatile uint8_t *)data; (void)*(const volatile uint8_t *)(data + p->length - 1); }  /* a wrong address: here, not in the interrupt */
+    block_t *b = plat_alloc(sizeof *b, 8);
+    if (!b) return MMSYSERR_NOMEM;
+    *b = (block_t){ .header = header, .frames = p->length / w->align, .data = data, .loops = (p->flags & WHDR_LOOP) == WHDR_LOOP ? p->loops : 1 };
+    p->flags = (p->flags & ~WHDR_DONE) | WHDR_INQUEUE;
+    u32 irq = lock();
+    if (w->first) w->last->next = b; else w->first = b;
+    w->last = b;
+    if (!w->playing) {                          /* after the last one at once, or it was silent for a while */
+        w->playing = b;
+        w->at = 0;
+        if (!b->frames) next_block(w);
     }
-    w->last = header;
+    unlock(irq);
     return 0;
 }
 u32 ce_waveOutReset(u32 h) {
     wave_t *w = wave_of(h);
     if (!w) return MMSYSERR_INVALHANDLE;
-    u32 b = w->first;
-    w->first = 0;                               /* the program may already write the next ones */
-    while (b && wave_of(h)) b = give_back(w, b);
-    if (!wave_of(h)) return 0;                  /* it has closed the device meanwhile */
-    w->total = 0;
+    u32 irq = lock();
+    block_t *b = w->first;
+    w->first = w->playing = NULL;               /* the program may already write the next ones */
+    w->at = 0;
+    w->frames = 0;
     w->paused = false;
-    restart(w);
+    unlock(irq);
+    while (b) {
+        block_t *next = b->next;
+        u32 header = b->header;
+        plat_free(b);
+        if (wave_of(h)) give_back(w, header);   /* or it has closed the device meanwhile */
+        b = next;
+    }
     return 0;
 }
 u32 ce_waveOutPause(u32 h) { wave_t *w = wave_of(h); if (!w) return MMSYSERR_INVALHANDLE; w->paused = true; return 0; }
-u32 ce_waveOutRestart(u32 h) {
-    wave_t *w = wave_of(h);
-    if (!w) return MMSYSERR_INVALHANDLE;
-    if (w->paused) { w->paused = false; restart(w); }
-    return 0;
-}
+u32 ce_waveOutRestart(u32 h) { wave_t *w = wave_of(h); if (!w) return MMSYSERR_INVALHANDLE; w->paused = false; return 0; }
 u32 ce_waveOutClose(u32 h) {
     wave_t *w = wave_of(h);
     if (!w) return MMSYSERR_INVALHANDLE;
@@ -156,15 +214,12 @@ u32 ce_waveOutGetPosition(u32 h, u32 to, u32 size) {
     u32 *time = G(u32, to);                     /* MMTIME: what is wanted, the value */
     (void)size;
     if (!w) return MMSYSERR_INVALHANDLE;
-    uint64_t bytes = w->total;
-    if (w->first && !w->paused) {               /* and what has been played of the first block */
-        uint64_t now = (uint64_t)(plat_ticks() - w->since) * w->bytes_per_second / 1000, length = G(WAVEHDR, w->first)->length;
-        now = now > w->done ? now - w->done : 0;
-        bytes += (now < length ? now : length) / w->align * w->align;
-    }
-    if (time[0] == 1) time[1] = (u32)(bytes * 1000 / w->bytes_per_second);     /* TIME_MS, SAMPLES, else BYTES */
-    else if (time[0] == 2) time[1] = (u32)(bytes / w->align);
-    else { time[0] = 4; time[1] = (u32)bytes; }
+    u32 irq = lock();
+    uint64_t frames = w->frames;
+    unlock(irq);
+    if (time[0] == 1) time[1] = (u32)(frames * 1000 / w->rate);         /* TIME_MS, SAMPLES, else BYTES */
+    else if (time[0] == 2) time[1] = (u32)frames;
+    else { time[0] = 4; time[1] = (u32)(frames * w->align); }
     return 0;
 }
 u32 ce_waveOutGetNumDevs(void) { return 1; }
@@ -175,8 +230,13 @@ u32 ce_waveOutGetDevCaps(u32 device, u32 to, u32 size) {
     memcpy(G(void, to), &caps, size < sizeof caps ? size : sizeof caps);
     return 0;
 }
-u32 ce_waveOutGetVolume(u32 h, u32 to) { (void)h; *G(u32, to) = volume; return 0; }
-u32 ce_waveOutSetVolume(u32 h, u32 v) { (void)h; volume = v; return 0; }
+u32 ce_waveOutGetVolume(u32 h, u32 to) { const wave_t *w = wave_of(h); *G(u32, to) = w ? w->volume : volume; return 0; }
+u32 ce_waveOutSetVolume(u32 h, u32 v) {         /* a stream's, or by its number the device's */
+    wave_t *one = wave_of(h);
+    if (one) one->volume = v; else volume = v;
+    for (wave_t *w = waves; w; w = w->next) set_gain(w);
+    return 0;
+}
 u32 ce_waveOutGetID(u32 h, u32 to) { if (!wave_of(h)) return MMSYSERR_INVALHANDLE; *G(u32, to) = 0; return 0; }
 u32 ce_waveOutGetErrorText(u32 error, u32 to, u32 cap) {
     static const struct { u32 error; const WCHAR *text; } known[] = {
@@ -191,11 +251,18 @@ u32 ce_waveOutGetErrorText(u32 error, u32 to, u32 cap) {
     if (cap) *s = 0;
     return 0;
 }
-u32 ce_waveOutBreakLoop(u32 h) { return wave_of(h) ? 0 : MMSYSERR_INVALHANDLE; }
+u32 ce_waveOutBreakLoop(u32 h) {
+    wave_t *w = wave_of(h);
+    if (!w) return MMSYSERR_INVALHANDLE;
+    u32 irq = lock();
+    if (w->playing) w->playing->loops = 1;
+    unlock(irq);
+    return 0;
+}
 u32 ce_waveOutMessage(void) { return MMSYSERR_NOTSUPPORTED; }
 u32 ce_waveOutGetPitch(void) { return MMSYSERR_NOTSUPPORTED; }
 u32 ce_waveOutSetPitch(void) { return MMSYSERR_NOTSUPPORTED; }
 u32 ce_waveOutGetPlaybackRate(void) { return MMSYSERR_NOTSUPPORTED; }
 u32 ce_waveOutSetPlaybackRate(void) { return MMSYSERR_NOTSUPPORTED; }
 
-void waves_end(void) { waves = NULL; }          /* the memory goes with the program's */
+void waves_end(void) { waves = NULL; ce_wave_waits = false; volume = ~0u; }     /* the memory goes with the program's */

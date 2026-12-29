@@ -1,7 +1,7 @@
 /*
  * pico-pxa: runs a Windows CE program (an ARM PE file) with the native API of src/ce, on a
  * Cortex-M33. The debug port is the console. FILE.input is what the keyboard and the mouse do, and
- * when to take a picture of the screen: see input().
+ * when to take a picture of the screen: see plat_input_poll(). FILE.wav, if it is there, gets the sound.
  * SPDX-License-Identifier: MIT
  */
 #include <stdlib.h>
@@ -174,6 +174,40 @@ static void script_open(const char *program) {
     semihost(2, &f);
 }
 
+/* ---- the sound: every 4 ms, from an interrupt that comes in the middle of anything, as on the board ---- */
+
+static uint32_t wav = ~0u, wav_bytes, heard;    /* frames, since the start */
+static void wav_out(const void *p, uint32_t n) { uint32_t a[3] = { wav, (uint32_t)(uintptr_t)p, n }; if (wav != ~0u) semihost(5, a); }
+void isr_sound(void) {
+    static uint32_t frames[1024], due;
+    *(volatile uint32_t *)0x5000100c = 1;       /* CMSDK timer 1: seen */
+    if (paused) return;
+    due = (uint32_t)((uint64_t)(ticks() - pauses * MS) * (CE_WAVE_RATE / 100) / (MS * 10)) - heard;
+    if (due > 1024) { heard += due - 1024; due = 1024; }        /* as an output that ran dry */
+    ce_wave_mix(frames, due);
+    wav_out(frames, due * 4);
+    wav_bytes += due * 4;
+    heard += due;
+}
+static void sound_start(const char *program) {
+    char name[200];
+    strncpy(name, program, sizeof name - 5);
+    strcat(name, ".wav");
+    uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) };
+    if (semihost(1, a) != ~0u) { a[1] = 5; wav = semihost(1, a); }
+    wav_out((const uint32_t[11]){ 0 }, 44);      /* the header: at the end */
+    *(volatile uint32_t *)0x50001008 = 4 * MS;  /* reload; on, with its interrupt */
+    *(volatile uint32_t *)0x50001000 = 9;
+    *(volatile uint8_t *)0xe000e404 = 0x80;     /* its priority: before the scheduler's, after faults */
+    *(volatile uint32_t *)0xe000e100 = 1 << 4;
+}
+static void sound_end(void) {
+    *(volatile uint32_t *)0x50001000 = 0;
+    uint32_t h[11] = { 0x46464952, wav_bytes + 36, 0x45564157, 0x20746d66, 16, 2 << 16 | 1, CE_WAVE_RATE, CE_WAVE_RATE * 4, 16 << 16 | 4, 0x61746164, wav_bytes };
+    uint32_t seek[2] = { wav, 0 };
+    if (wav != ~0u) { semihost(0x0a, seek); wav_out(h, 44); semihost(2, &wav); }
+}
+
 /* ---- the card: 2 MB of memory. A file PROGRAM.img on the PC, if it is there, is its contents;
  * a larger one is the card itself. ---- */
 
@@ -340,7 +374,9 @@ int main(void) {
     xlat_set_code(FLASH_LO, HEAP_HI);
     uint32_t stack_bytes = ce_stack_size(m.stack), stack = (uint32_t)(uintptr_t)plat_alloc(stack_bytes, 8);
     if (!stack) { say("no memory for the stack\n"); quit(2); }
+    sound_start(name);
     uint32_t code = ce_process_run(stack, stack + stack_bytes, args, 5);
+    sound_end();
     if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
     card_close();
     if (sum(m.host, m.host + m.rom) != rom_sum) { sayf("the flash was written to\n"); quit(5); }

@@ -127,12 +127,23 @@ uint64_t ce_from_fat(uint32_t date_time);       /* a FILETIME */
 
 /* ---- wave.c ---- */
 
+enum { CE_WAVE_RATE = 44100 };
+/* From an interrupt of the platform's, in the time they take: the next n frames of what the program
+ * plays, 16 bits, left in the low half. Silence if it plays nothing. */
+void ce_wave_mix(uint32_t *frames, uint32_t n);
+extern volatile bool ce_wave_waits;             /* blocks have been played: SysTick has waves_wake() called */
+void waves_wake(void);                          /* from PendSV */
 void waves_end(void);
 
 /* ---- block.c ---- */
 
 void ce_copy(void *to, const void *from, uint32_t n);   /* memmove and memset, faster with large blocks in PSRAM */
 void ce_fill(void *to, uint32_t c, uint32_t n);
+
+/* ---- for data that an interrupt has too ---- */
+
+static inline uint32_t lock(void) { uint32_t p; __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(p) :: "memory"); return p; }
+static inline void unlock(uint32_t p) { __asm__ volatile("msr primask, %0" :: "r"(p) : "memory"); }
 
 /* ---- the platform: firmware or test harness ---- */
 

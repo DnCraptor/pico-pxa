@@ -21,6 +21,7 @@
 #include "card.h"
 #include "ce.h"
 #include "memory.h"
+#include "sound.h"
 #include "terminal.h"
 #include "ui.h"
 
@@ -85,10 +86,12 @@ void plat_paused(void) {
     mpu_on(false);
     paused_at = plat_ticks();
     paused = true;
+    sound_run(false);
     bool ends = ui_over_program();
     pauses = to_ms_since_boot(get_absolute_time()) - paused_at;
     paused = false;
     mpu_on(true);
+    sound_run(true);
     if (ends) xlat_exit(0);
 }
 
@@ -274,9 +277,11 @@ static void cmd_run(const char *line) {
         ce_process_init(&m, wpath, args);
         last.stage = RUNNING;
         mpu_on(true);
+        sound_run(true);
         uint32_t t0 = time_us_32();
         uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + stack_bytes, args, 5);
         t0 = time_us_32() - t0;
+        sound_run(false);
         mpu_on(false);
         if (last.faults) {
             show_fault(&last.fault);
@@ -308,6 +313,7 @@ int main(void) {
     if (!card_mount()) printf("no SD card\n");
     ui_settings_load();
     terminal_start();
+    sound_start();
 
     ce_clock_set(__DATE__, __TIME__);
     xlat_init(arena, sizeof arena);

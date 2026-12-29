@@ -1,7 +1,8 @@
 /*
  * pico-pxa: waveOut, as a program for Windows CE uses it: blocks come back in their order and in
  * their time. Every line ends with "ok" if it is right; the exit code is the number of lines that
- * are not. The blocks hold a tune.
+ * are not. What is to be heard: a tune of 4 s, a tone in two halves, the second twice as low and on both
+ * sides, and a chord whose lower tone is on the left. tests/wav.py checks a recording of it.
  * SPDX-License-Identifier: MIT
  */
 typedef unsigned short WCHAR, WORD;
@@ -22,9 +23,10 @@ void *LocalAlloc(DWORD, DWORD), *LocalFree(void *);
 int waveOutGetNumDevs(void), waveOutGetErrorText(int, WCHAR *, DWORD);
 int waveOutOpen(HANDLE *, DWORD, const WAVEFORMATEX *, DWORD, DWORD, DWORD), waveOutClose(HANDLE), waveOutReset(HANDLE);
 int waveOutPrepareHeader(HANDLE, WAVEHDR *, DWORD), waveOutUnprepareHeader(HANDLE, WAVEHDR *, DWORD), waveOutWrite(HANDLE, WAVEHDR *, DWORD);
-int waveOutGetPosition(HANDLE, MMTIME *, DWORD);
+int waveOutGetPosition(HANDLE, MMTIME *, DWORD), waveOutSetVolume(HANDLE, DWORD), waveOutGetVolume(HANDLE, DWORD *), waveOutPause(HANDLE), waveOutRestart(HANDLE);
+void Sleep(DWORD);
 
-enum { WAVE_MAPPER = -1, CALLBACK_FUNCTION = 0x30000, CALLBACK_EVENT = 0x50000, WAVE_FORMAT_QUERY = 1, DONE = 1, IN_QUEUE = 16,
+enum { WAVE_MAPPER = -1, CALLBACK_FUNCTION = 0x30000, CALLBACK_EVENT = 0x50000, WAVE_FORMAT_QUERY = 1, DONE = 1, BEGIN_LOOP = 4, END_LOOP = 8, IN_QUEUE = 16,
        OPEN = 0x3bb, CLOSE, BLOCK_DONE, RATE = 22050, BLOCKS = 40 };
 
 static int bad;
@@ -89,8 +91,9 @@ int WinMainCRTStartup(void) {
     for (int i = 0; i < 4; i++) WaitForSingleObject(more, 1000);
     DWORD ms = GetTickCount() - start;
     NKDbgPrintfW(L"%d blocks in %u ms, %d not in order\r\n", done, ms, disorder);
-    line(L"every block once, in order, in its time", done == BLOCKS && !disorder && ms >= BLOCKS * 100 - 1 && ms < BLOCKS * 100 + 30);
+    line(L"every block once, in order, in its time", done == BLOCKS && !disorder && ms >= BLOCKS * 100 - 30 && ms < BLOCKS * 100 + 100);
     line(L"the position", !waveOutGetPosition(h, &t, sizeof t) && t.type == 4 && t.value[0] == BLOCKS * BYTES);
+    waveOutSetVolume(h, 0);                     /* not to be heard */
     start = GetTickCount();
     next_done = blocks;
     for (int i = 0; i < 4; i++) waveOutWrite(h, &blocks[i], sizeof *blocks);
@@ -98,13 +101,36 @@ int WinMainCRTStartup(void) {
     for (int i = 0; i < 4; i++) { if (waveOutUnprepareHeader(h, &blocks[i], sizeof *blocks)) disorder++; LocalFree(blocks[i].data); }
     line(L"close", !disorder && !waveOutClose(h) && closed == 1 && waveOutClose(h) == 5);
 
-    WAVEHDR b = { bytes, sizeof bytes };        /* 8 bits, one channel, an event */
-    for (unsigned i = 0; i < sizeof bytes; i++) bytes[i] = (char)(i / 8 % 2 ? 160 : 96);
+    /* 8 bits, one channel, an event: 1000 Hz, 0.1 s. Then 500 Hz, 0.05 s, three times */
+    static char low[400];
+    WAVEHDR b = { bytes, sizeof bytes }, c = { low, sizeof low, 0, 0, BEGIN_LOOP | END_LOOP, 3 };
+    for (unsigned i = 0; i < sizeof bytes; i++) bytes[i] = (char)(i / 4 % 2 ? 160 : 96);
+    for (unsigned i = 0; i < sizeof low; i++) low[i] = (char)(i / 8 % 2 ? 160 : 96);
+    Sleep(100);
     int ok = !waveOutOpen(&h, 0, &small, (DWORD)event, 0, CALLBACK_EVENT) && !WaitForSingleObject(event, 0);
     start = GetTickCount();
-    ok = ok && !waveOutPrepareHeader(h, &b, sizeof b) && !waveOutWrite(h, &b, sizeof b) && !WaitForSingleObject(event, 1000) && b.flags & DONE;
+    ok = ok && !waveOutPrepareHeader(h, &b, sizeof b) && !waveOutWrite(h, &b, sizeof b) && !waveOutPrepareHeader(h, &c, sizeof c) && !waveOutWrite(h, &c, sizeof c);
+    ok = ok && !WaitForSingleObject(event, 1000) && b.flags & DONE && !(c.flags & DONE);
     ms = GetTickCount() - start;
-    line(L"8 bits and an event", ok && ms >= 99 && ms < 130 && !waveOutUnprepareHeader(h, &b, sizeof b) && !waveOutClose(h));
+    ok = ok && !WaitForSingleObject(event, 1000) && c.flags & DONE;
+    DWORD all = GetTickCount() - start;
+    NKDbgPrintfW(L"%u ms, %u ms\r\n", ms, all);
+    line(L"8 bits, an event, a loop", ok && ms >= 70 && ms < 130 && all >= 220 && all < 280 && !waveOutUnprepareHeader(h, &b, sizeof b));
+
+    /* The same twice as loud on the left, with another device's on both sides; and a pause */
+    HANDLE two = 0;
+    WAVEHDR d = { low, sizeof low, 0, 0, BEGIN_LOOP | END_LOOP, 6 };
+    DWORD v = 0;
+    Sleep(50);
+    ok = !waveOutOpen(&two, 0, &small, 0, 0, 0) && two != h && !waveOutPrepareHeader(two, &d, sizeof d) && !waveOutSetVolume(h, 0x00007fff) &&
+         !waveOutGetVolume(h, &v) && v == 0x7fff && !waveOutGetVolume(two, &v) && v == 0xffffffff;
+    c.loops = 3;
+    waveOutPause(h);
+    ok = ok && !waveOutWrite(h, &c, sizeof c) && !waveOutWrite(two, &d, sizeof d) && WaitForSingleObject(event, 100) == 258 && !(c.flags & DONE);
+    waveOutRestart(h);
+    ok = ok && !WaitForSingleObject(event, 1000) && c.flags & DONE && !(d.flags & DONE);
+    for (int i = 0; i < 40 && !(d.flags & DONE); i++) Sleep(10);
+    line(L"two devices, a volume, a pause", ok && d.flags & DONE && !waveOutClose(two) && !waveOutClose(h));
     CloseHandle(event);
     CloseHandle(more);
     NKDbgPrintfW(L"%d wrong\r\n", bad);

@@ -131,6 +131,7 @@ static uint64_t __attribute__((used)) next_thread(const u32 *frame, u32 exc_retu
 
     bool input = ce_input_waits;
     ce_input_waits = false;
+    if (ce_wave_waits) { ce_wave_waits = false; waves_wake(); }
     for (u32 i = 0; i < n_threads; i++) {
         ce_thread_t *t = threads[i];
         if (input && t->messages) { t->result = t->n_wait; ready(t); }          /* whose it is they find out */
@@ -186,7 +187,7 @@ void __attribute__((naked)) ce_isr_pendsv(void) {
 }
 
 void ce_isr_systick(void) {
-    if (xlat_yield || ce_input_waits || pause_wanted || (timed && (int32_t)(plat_ticks() - next_time) >= 0)) {
+    if (xlat_yield || ce_input_waits || ce_wave_waits || pause_wanted || (timed && (int32_t)(plat_ticks() - next_time) >= 0)) {
         want();
         ICSR = PENDSVSET;
     }

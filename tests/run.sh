@@ -4,7 +4,8 @@
 #   ARENA_KB=24 tests/run.sh           a small arena: many flushes
 #   DEFS=-DTRAP_HIST tests/run.sh      also says which instructions are interpreted, and how often
 #   tests/run.sh exe FILE [ARGUMENTS]  runs a CE program (ARM), whatever it needs. FILE.img, 2 MB or more, is its card,
-#                                      FILE.input what the keyboard and the mouse do (m33/ce.c); shot.py: its pictures
+#                                      FILE.input what the keyboard and the mouse do (m33/ce.c); shot.py: its pictures;
+#                                      FILE.wav, if it is there, gets the sound
 #   tests/run.sh sweep FILE            translates all of a program of Microsoft's compiler, runs nothing
 #   tests/run.sh bench                 host instructions run for one guest instruction
 #   tests/run.sh pxa                   builds the programs in ../PXA, for the SD card
@@ -36,7 +37,7 @@ build_fat() { $M -w -c $FAT/ff.c -o "$B/ff.o"; $M -w -c $FAT/ffunicode.c -o "$B/
 build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
 
 m33() { # harness program [arguments, "" for none]
-    qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0 \
+    qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0,sleep=off \
         -semihosting-config enable=on,target=native,arg=x,arg="$2${3+ $3}" -kernel "$B/$1.elf"; }
 [ -f $FAT/ff.c ] || { echo "no FatFs: git submodule update --init"; exit 1; }
 build_fat
@@ -118,9 +119,11 @@ one_window() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/window.c && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-one_wave() { # name harness [--reloc]
+one_wave() { # name harness [--reloc]: what it says itself, and what was heard
+    rm -f "$B/$1.exe.wav"; touch "$B/$1.exe.wav"
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/wave.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
-    if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+    if grep -q '^exit code 0' "$B/$1.out" && python3 wav.py "$B/$1.exe.wav" >> "$B/$1.out" 2>&1; then echo "ok   $1  $(tail -1 "$B/$1.out")"
+    else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
 one_files() { # name harness [--reloc]: twice with the same card, on which the registry stays
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/files.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" || return 1
@@ -139,6 +142,6 @@ export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
-  echo one_wave wave ce; echo one_wave wave-moved ce --reloc
+  echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

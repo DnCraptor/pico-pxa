@@ -16,10 +16,14 @@
     .endr
     .word   ce_isr_pendsv
     .word   ce_isr_systick
-    .rept   48
+    .rept   4
     .word   dead
     .endr
-    .weak   ce_isr_pendsv, ce_isr_systick   /* xlat.elf has no threads */
+    .word   isr_sound       /* CMSDK timer 1 */
+    .rept   43
+    .word   dead
+    .endr
+    .weak   ce_isr_pendsv, ce_isr_systick, isr_sound    /* xlat.elf has no threads */
     .text
     .thumb_func
     .global reset

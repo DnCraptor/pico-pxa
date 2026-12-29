@@ -104,9 +104,6 @@ static rect_t cage;                             /* ClipCursor's */
 static u32 cursor;
 static int32_t shown;                           /* ShowCursor's count; 0: it is seen */
 
-static u32 lock(void) { u32 p; __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(p) :: "memory"); return p; }
-static void unlock(u32 p) { __asm__ volatile("msr primask, %0" :: "r"(p) : "memory"); }
-
 static void event(event_t e) {
     e.time = plat_ticks();
     e.x = gwe_mouse.x;

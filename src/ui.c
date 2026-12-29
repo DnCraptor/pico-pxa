@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "frank/audio.h"
 #include "frank/platform.h"
 #include "frank/storage.h"
 #include "frank/video.h"
@@ -20,6 +21,7 @@
 #include "ce.h"
 #include "input.h"
 #include "screen.h"
+#include "sound.h"
 #include "terminal.h"
 #include "ui.h"
 
@@ -41,18 +43,20 @@ static void restart(bool bootsel) {
 
 #define CONFIG "config.ini"
 enum { VIDEO_AUTO, VIDEO_HDMI, VIDEO_VGA };
-typedef struct { uint32_t video, cpu, psram, portrait, nes_mouse, numpad_mouse, speed; } settings_t;     /* the clocks in MHz */
-static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, 0, 0, 4 }, edited;
+typedef struct { uint32_t video, cpu, psram, portrait, sound, volume, nes_mouse, numpad_mouse, speed; } settings_t;     /* the clocks in MHz */
+static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, FRANK_AUDIO_AUTO, SOUND_MAX, 0, 0, 4 }, edited;
 
 /* The clocks: this image's own, which its board is tuned for, and lower ones, always safe */
 static const uint16_t cpu_choice[] = { FRANK_CPU_MHZ, 504, 378, 252 };
 static const uint16_t psram_choice[] = { FRANK_PSRAM_MHZ, 126, 101, 84, 63 };
 static const char *const video_name[] = { "auto", "hdmi", "vga" }, *const screen_name[] = { "320x240", "240x320" };
+static const char *const sound_name[] = { [FRANK_AUDIO_AUTO] = "auto", [FRANK_AUDIO_I2S] = "i2s", [FRANK_AUDIO_PWM] = "pwm", [FRANK_AUDIO_HDMI] = "hdmi" };
 static const char *const speed_name[] = { "1/4x", "1/3x", "1/2x", "2/3x", "1x", "1.5x", "2x", "3x", "4x" };
 
 /* What needs no restart */
 static void settings_apply(void) {
     screen_portrait = set.portrait;
+    sound_set(set.sound, set.volume);
     input_nes_mouse = set.nes_mouse;
     input_numpad_mouse = set.numpad_mouse;
     input_mouse_speed = set.speed;
@@ -68,7 +72,7 @@ static bool can_choose_video(void) {
 
 void ui_settings_load(void) {
     static FIL f;
-    char text[256], name[24], value[16];
+    char text[320], name[24], value[16];
     UINT n = 0;
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_READ) != FR_OK) return;
     f_read(&f, text, sizeof text - 1, &n);
@@ -80,6 +84,9 @@ void ui_settings_load(void) {
         if (!strcmp(name, "video"))
             for (uint32_t i = 0; i < count_of(video_name); i++) if (!strcmp(value, video_name[i])) set.video = i;
         if (!strcmp(name, "screen")) set.portrait = strcmp(value, screen_name[1]) == 0;
+        if (!strcmp(name, "sound"))
+            for (uint32_t i = 0; i < count_of(sound_name); i++) if (!strcmp(value, sound_name[i])) set.sound = i;
+        if (!strcmp(name, "volume") && v <= SOUND_MAX) set.volume = v;
         if (!strcmp(name, "nes_mouse")) set.nes_mouse = v != 0;
         if (!strcmp(name, "numpad_mouse")) set.numpad_mouse = v != 0;
         if (!strcmp(name, "mouse_sensitivity") && v < count_of(speed_name)) set.speed = v;
@@ -100,12 +107,12 @@ void ui_settings_load(void) {
 }
 static bool settings_save(void) {
     static FIL f;
-    char text[192];
+    char text[256];
     UINT done = 0;
     int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\nscreen = %s\r\n"
-                     "nes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\n", video_name[edited.video],
+                     "sound = %s\r\nvolume = %lu\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\n", video_name[edited.video],
                      (unsigned long)edited.cpu, (unsigned long)edited.psram, screen_name[edited.portrait],
-                     (unsigned long)edited.nes_mouse, (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed);
+                     sound_name[edited.sound], (unsigned long)edited.volume, (unsigned long)edited.nes_mouse, (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed);
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
     bool ok = f_write(&f, text, n, &done) == FR_OK && done == (UINT)n;
     return f_close(&f) == FR_OK && ok;
@@ -120,7 +127,13 @@ static void turn(uint32_t *value, const uint16_t *choice, uint32_t n, bool up) {
     if (best) *value = best;
 }
 
-enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_NES_MOUSE, S_NUMPAD_MOUSE, S_SPEED, S_ROWS, S_INFO = S_ROWS + 3, S_WARNING = S_INFO + 5 };
+/* The next output that is there; AUTO always is */
+static void turn_sound(bool up) {
+    const uint32_t n = count_of(sound_name);
+    do edited.sound = (edited.sound + (up ? 1 : n - 1)) % n; while (!frank_audio_available(edited.sound));
+}
+
+enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_SOUND, S_VOLUME, S_NES_MOUSE, S_NUMPAD_MOUSE, S_SPEED, S_ROWS, S_INFO = S_ROWS + 3, S_WARNING = S_INFO + 5 };
 static bool settings_changed(void) { return memcmp(&set, &edited, sizeof set); }
 /* The rest settings_apply() does */
 static bool needs_restart(void) { return set.video != edited.video || set.cpu != edited.cpu || set.psram != edited.psram; }
@@ -128,13 +141,16 @@ static bool needs_restart(void) { return set.video != edited.video || set.cpu !=
 static void draw_settings(void) {
     char value[S_ROWS][24];
     static const char *const label[S_ROWS] = { "Monitor:", "RP2350 clock:", "PSRAM clock, at most:", "Programs' screen:",
-                                                "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:" };
+                                                "Sound:", "Volume:", "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:" };
     static const char *const video[] = { "Auto", "HDMI", "VGA" };
+    static const char *const sound[] = { [FRANK_AUDIO_AUTO] = "Auto", [FRANK_AUDIO_I2S] = "I2S", [FRANK_AUDIO_PWM] = "PWM", [FRANK_AUDIO_HDMI] = "HDMI" };
     if (can_choose_video()) snprintf(value[S_VIDEO], sizeof value[0], "< %s >", video[edited.video]);
     else snprintf(value[S_VIDEO], sizeof value[0], "%s", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI");
     snprintf(value[S_CPU], sizeof value[0], "< %lu MHz >", (unsigned long)edited.cpu);
     snprintf(value[S_PSRAM], sizeof value[0], "< %lu MHz >", (unsigned long)edited.psram);
     snprintf(value[S_SCREEN], sizeof value[0], "< %s >", screen_name[edited.portrait]);
+    snprintf(value[S_SOUND], sizeof value[0], "< %s >", sound[edited.sound]);
+    snprintf(value[S_VOLUME], sizeof value[0], "< %lu >", (unsigned long)edited.volume);
     snprintf(value[S_NES_MOUSE], sizeof value[0], "< %s >", edited.nes_mouse ? "Enabled" : "Disabled");
     snprintf(value[S_NUMPAD_MOUSE], sizeof value[0], "< %s >", edited.numpad_mouse ? "Enabled" : "Disabled");
     snprintf(value[S_SPEED], sizeof value[0], "< %s >", speed_name[edited.speed]);
@@ -147,7 +163,8 @@ static void draw_settings(void) {
     uint32_t left;
     plat_memory(&left);
     window_line(S_INFO + 2, ST_DIM, "  Free: SRAM %u KB, PSRAM %u KB", (unsigned)(frank_sram_free() >> 10), (unsigned)(left >> 10));
-    window_line(S_INFO + 3, ST_DIM, "  Picture: %s (%s)", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI", frank_video_backend());
+    window_line(S_INFO + 3, ST_DIM, "  Picture: %s (%s), sound: %s", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI",
+                frank_video_backend(), frank_audio_name());
     if (needs_restart()) window_line(S_WARNING, ST_WARNING, "  The changes take effect after a restart");
     else window_line(S_WARNING, ST_NORMAL, " ");
     window_line(S_WARNING + 1, ST_TITLE, "  \x18\x19: item  \x1b\x1a: change  Enter: %s  Esc: cancel",
@@ -351,6 +368,8 @@ bool ui_key(const frank_key_t *k) {
             if (picked == S_VIDEO && can_choose_video()) edited.video = (edited.video + (up ? 1 : 2)) % 3;
             if (picked == S_CPU) turn(&edited.cpu, cpu_choice, count_of(cpu_choice), up);
             if (picked == S_SCREEN) edited.portrait ^= 1;
+            if (picked == S_SOUND) turn_sound(up);
+            if (picked == S_VOLUME && (up ? edited.volume < SOUND_MAX : edited.volume)) edited.volume += up ? 1 : -1;
             if (picked == S_NES_MOUSE) edited.nes_mouse ^= 1;
             if (picked == S_NUMPAD_MOUSE) edited.numpad_mouse ^= 1;
             if (picked == S_SPEED && (up ? edited.speed < count_of(speed_name) - 1 : edited.speed)) edited.speed += up ? 1 : -1;
