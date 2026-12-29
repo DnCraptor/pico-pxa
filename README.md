@@ -21,6 +21,13 @@ Any ARM program for Windows CE, to see how far it gets and what it misses:
 tests/run.sh exe program.exe
 ```
 
+The whole firmware (the build with `-DFRANK_CONSOLE=uart`) with all programs of `PXA`, on an emulated board, by rp2350-run of
+[picoem](https://github.com/DnCraptor/picoem):
+
+```bash
+tests/board.sh path/to/rp2350-run path/to/image-UART.uf2
+```
+
 Firmware, on [murr](https://github.com/DnCraptor/murr), the submodule `frank-sdk`:
 
 ```bash
