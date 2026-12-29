@@ -62,24 +62,103 @@ const uint32_t plat_input_wait = ~0u;
 void plat_input_poll(void) { }
 #endif
 
+/* ---- the mouse, and what stands in for one: murm386's NumPad Mouse and NES Mouse ---- */
+
+bool input_nes_mouse, input_numpad_mouse;
+uint32_t input_mouse_speed = 4;
+
+typedef struct { int x, y; } left_t;            /* what was too little for a pixel */
+static uint32_t buttons, emulated;              /* those held: the mouse's, the others' */
+
+static int scaled(int *left, int delta, int slower) {
+    static const uint8_t mul[] = { 1, 1, 1, 2, 1, 3, 2, 3, 4 }, div[] = { 4, 3, 2, 3, 1, 2, 1, 1, 1 };
+    slower *= div[input_mouse_speed];
+    *left += delta * mul[input_mouse_speed];
+    int whole = *left / slower;
+    *left -= whole * slower;
+    return whole;
+}
+
+enum { GO_LEFT = 1, GO_RIGHT = 2, GO_UP = 4, GO_DOWN = 8, BUTTONS = 4 /* the bit of the left one */, B_LEFT = 1 << BUTTONS, B_RIGHT = 2 << BUTTONS };
+enum { KP_NUMLOCK = 0x53, KP_ENTER = 0x58, KP_0 = 0x62 };
+static const uint8_t keypad[] = {               /* Enter, 1 to 9, 0 */
+    B_LEFT, GO_LEFT | GO_DOWN, GO_DOWN, GO_RIGHT | GO_DOWN, GO_LEFT, GO_DOWN, GO_RIGHT, GO_LEFT | GO_UP, GO_UP, GO_RIGHT | GO_UP, B_RIGHT,
+};
+_Static_assert(sizeof keypad == KP_0 - KP_ENTER + 1, "a key is missing");
+static uint32_t as_mouse, as_key;               /* the keypad's keys held, by where their press went */
+static bool numlock, numlock_held;
+
+/* A pixel at once, then a step every 20 ms: a pixel each, and from 100 ms on longer by a quarter
+ * each time, up to 8 */
+static void emulate(void) {
+    enum { PERIOD = 20, HOLD = 5, SLOWEST = 4, FASTEST = 32 };
+    static uint32_t due, steps, step;
+    static left_t left;
+    uint32_t held = 0, now = plat_ticks();
+    for (uint32_t i = 0; i < sizeof keypad; i++) if (as_mouse >> i & 1) held |= keypad[i];
+    if (input_nes_mouse) {
+        static const struct { uint16_t pad; uint8_t does; } map[] = { { FRANK_PAD_LEFT, GO_LEFT }, { FRANK_PAD_RIGHT, GO_RIGHT },
+            { FRANK_PAD_UP, GO_UP }, { FRANK_PAD_DOWN, GO_DOWN }, { FRANK_PAD_SOUTH, B_LEFT }, { FRANK_PAD_EAST, B_RIGHT } };   /* B and A */
+        uint32_t pad = frank_input_pad(0);
+        for (uint32_t i = 0; i < count_of(map); i++) if (pad & map[i].pad) held |= map[i].does;
+    }
+    int x = !!(held & GO_RIGHT) - !!(held & GO_LEFT), y = !!(held & GO_DOWN) - !!(held & GO_UP), dx = 0, dy = 0;
+    if (!x && !y) {
+        steps = 0;
+        left = (left_t){ 0, 0 };
+    } else if (!steps || (int32_t)(now - due) >= 0) {
+        if (!steps) { step = SLOWEST; due = now; }
+        if (++steps > HOLD && step < FASTEST) step++;
+        due = now - due < PERIOD ? due + PERIOD : now + PERIOD;
+        dx = scaled(&left.x, x * (int)step, SLOWEST);
+        dy = scaled(&left.y, y * (int)step, SLOWEST);
+    }
+    held >>= BUTTONS;
+    if (!dx && !dy && held == emulated) return;
+    emulated = held;
+    ce_input_mouse(dx, dy, 0, buttons | emulated);
+}
+
+/* True: the key was the mouse's. The press decides, and the release goes the same way, whatever
+ * NumLock is by then. */
+static bool keypad_mouse(uint8_t hid, bool down) {
+    if (hid == KP_NUMLOCK) {
+        if (down && !numlock_held) numlock = !numlock;
+        numlock_held = down;
+    }
+    if (hid < KP_ENTER || hid > KP_0) return false;
+    uint32_t bit = 1u << (hid - KP_ENTER);
+    if (down && !((as_mouse | as_key) & bit)) *(input_numpad_mouse && !numlock ? &as_mouse : &as_key) |= bit;
+    bool ours = as_mouse & bit;
+    if (!down) { as_mouse &= ~bit; as_key &= ~bit; }
+    if (ours) emulate();                        /* now: a click may be over by the next look */
+    return ours;
+}
+
+void input_start(void) {
+    as_mouse = as_key = buttons = emulated = 0;
+    numlock = numlock_held = false;             /* as in GetKeyState */
+}
+
 void input_key(uint8_t hid, bool down) {
-    if (!screen_on() || !key_of(hid)) return;
+    if (!screen_on() || !key_of(hid) || keypad_mouse(hid, down)) return;
     hold(hid, down);
     ce_input_key(key_of(hid), down);
 }
 
 void input_mouse(void) {
-    static int left_x, left_y;                  /* what was too little for a pixel */
+    static left_t left;
     int dx, dy, wheel;
-    uint8_t buttons;
-    if (!frank_input_mouse(&dx, &dy, &wheel, &buttons) || !screen_on()) return;
-    left_x += dx;
-    left_y -= dy;                               /* murr has it upwards */
-    dx = left_x / MOUSE_SLOWER;
-    dy = left_y / MOUSE_SLOWER;
-    left_x -= dx * MOUSE_SLOWER;
-    left_y -= dy * MOUSE_SLOWER;
-    ce_input_mouse(dx, dy, FRANK_USB_HOST ? wheel : -wheel, buttons);   /* at PS/2 towards the user is positive */
+    uint8_t now;
+    bool news = frank_input_mouse(&dx, &dy, &wheel, &now);
+    if (!screen_on()) return;
+    if (news) {
+        buttons = now;
+        dx = scaled(&left.x, dx, MOUSE_SLOWER);
+        dy = scaled(&left.y, -dy, MOUSE_SLOWER);        /* murr has it upwards */
+        ce_input_mouse(dx, dy, FRANK_USB_HOST ? wheel : -wheel, buttons | emulated);     /* at PS/2 towards the user is positive */
+    }
+    emulate();
 }
 
 /* ---- murr's PS/2 driver: see ps2_mouse.h ---- */

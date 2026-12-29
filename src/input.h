@@ -11,5 +11,12 @@
 /* While a program runs: a key, by its HID usage; what the mouse has done. */
 void input_key(uint8_t hid, bool down);
 void input_mouse(void);
+/* The program has got the screen: what was held before it is not its. */
+void input_start(void);
+
+/* The settings (Win+F11), as murm386's: a pad's cross and B, A as a mouse; the numeric keypad as one
+ * while NumLock is off; the speed of every mouse, 0 to 8, 4: as it comes. */
+extern bool input_nes_mouse, input_numpad_mouse;
+extern uint32_t input_mouse_speed;
 
 #endif

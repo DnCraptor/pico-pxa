@@ -31,8 +31,8 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.40.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.40 to v0.41 for a small
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.41.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.41 to v0.42 for a small
 one, to v0.50 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
@@ -46,9 +46,13 @@ The keys, as in murm386:
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back |
-| Win+F11 | settings: the monitor, the programs' screen, the clocks of the RP2350 and the PSRAM (`\PXA\config.ini`) |
+| Win+F11 | settings: the monitor, the programs' screen, the clocks of the RP2350 and the PSRAM, the mice (`\PXA\config.ini`) |
 | Win+F12 | devices: the card, the USB disk, a program to run, a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
+
+Without a mouse, switch on one of these in Win+F11, as in murm386. **NumPad Mouse** works while NumLock is off: 8/2/4/6
+(and 5 as down) and 7/9/1/3 move the pointer, the keypad's Enter is the left button, its 0 the right one. **NES Mouse**: the pad's
+cross moves it, B is the left button, A the right one. A short press is one pixel, a held key speeds up. **Mouse speed** is for every mouse.
 
 The same console is on the board's own USB port (CDC), where a command is `~C run bench.exe~`. With
 `-DFRANK_CONSOLE=uart` it is on the UART and the USB port takes a keyboard, a mouse or a stick (`1:/`), so

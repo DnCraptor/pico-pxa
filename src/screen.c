@@ -16,6 +16,7 @@
 #include "pico/stdlib.h"
 
 #include "gwe.h"
+#include "input.h"
 #include "screen.h"
 #include "terminal.h"
 
@@ -81,6 +82,7 @@ bool plat_screen(plat_screen_t *s) {
     width = s->w;
     height = s->h;
     pointer.shape = 0;
+    input_start();
     frame = p;
     int16_t w = screen_portrait ? OUT_H * 3 / 4 : OUT_W;    /* three pixels for two, or two for one */
     frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = 1 });

@@ -190,6 +190,5 @@ void terminal_start(void) {
         frank_launch_core1(core1);
         printf("screen: %s\n", frank_video_backend());
     } else printf("no 640x480 on this output (%s)\n", frank_video_backend());
-    frank_input_set_nespad(false);
     frank_input_init();
 }
