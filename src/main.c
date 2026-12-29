@@ -1,7 +1,7 @@
 /*
- * pico-pxa: the firmware. So far a console, on the screen and on USB: "run PATH [arguments]"
+ * pico-pxa: the firmware. A console, on the screen and on USB: "run PATH [arguments]"
  * loads a Windows CE program from the SD card and runs it; the program's debug output is the
- * console's.
+ * console's; if it has windows, the screen is the program's until it ends.
  * SPDX-License-Identifier: MIT
  */
 #include <stdio.h>
@@ -23,7 +23,7 @@
 #include "terminal.h"
 #include "ui.h"
 
-/* ---- the translator's memory: docs/ARCHITECTURE.md, section 6 ---- */
+/* ---- the translator's memory: docs/ARCHITECTURE.md, section 7 ---- */
 
 #define ARENA_BYTES (128 * 1024)
 #define PSRAM 0x11000000u
@@ -167,11 +167,12 @@ static bool file_read(void *file, uint32_t off, void *to, uint32_t n) {
 }
 
 /* The program has core 0 to itself, and its loading may take seconds: a timer keeps the watchdog
- * quiet and looks at the keyboard. Ctrl+Alt+Del needs the boot ROM. */
+ * quiet and looks at the keyboard and the mouse. Ctrl+Alt+Del needs the boot ROM. */
 static bool alive(repeating_timer_t *t) {
     (void)t;
     frank_watchdog_feed();
     frank_crumb_tick();
+#if !FRANK_USB_HOST                             /* murr's USB host is not for interrupts: src/input.c */
     uint32_t mpu = mpu_hw->ctrl;
     mpu_hw->ctrl = 0;
     __dsb();
@@ -180,6 +181,7 @@ static bool alive(repeating_timer_t *t) {
     mpu_hw->ctrl = mpu;
     __dsb();
     __isb();
+#endif
     return true;
 }
 
@@ -260,7 +262,7 @@ static void cmd_run(const char *line) {
     ce_loader_t l = { &f, file_read, plat_alloc, plat_free, ce_import };
     ce_module_t m;
     repeating_timer_t t;
-    add_repeating_timer_ms(20, alive, NULL, &t);
+    add_repeating_timer_ms(8, alive, NULL, &t);
     last_is(LOADING, path);
     ce_error_t e = ce_load(&l, &m);
     f_close(&f);

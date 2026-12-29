@@ -8,7 +8,7 @@
 #include <string.h>
 #include <math.h>
 
-#include "ce.h"
+#include "gwe.h"
 
 typedef uint32_t u32;
 
@@ -21,7 +21,7 @@ static uint64_t tls_used;
 static ce_module_t exe;
 static WCHAR exe_path[128], command_line[128];
 
-enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122, ERROR_MOD_NOT_FOUND = 126 };
+enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122, ERROR_MOD_NOT_FOUND = 126, ERROR_PROC_NOT_FOUND = 127 };
 
 u32 ce_wide_length(const WCHAR *s) { u32 n = 0; while (s[n]) n++; return n; }
 #define wlen ce_wide_length
@@ -49,6 +49,8 @@ void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
 u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
     u32 args[4] = { exe.base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
     u32 code = ce_threads_run(exe.entry, lo, hi, args);
+    gwe_end();
+    waves_end();
     ce_stdio_end();
     ce_handles_close();
     ce_registry_end();
@@ -57,7 +59,34 @@ u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
 
 u32 ce_GetLastError(void) { return ce_last_error; }
 void ce_SetLastError(u32 e) { ce_last_error = e; }
-u32 ce_GetModuleHandleW(u32 name) { return name ? (ce_last_error = ERROR_MOD_NOT_FOUND, 0) : exe.base; }
+const ce_module_t *ce_module_of(u32 h) { return !h || h == exe.base ? &exe : NULL; }
+/* Of DLLs only those that are native code here: a program's own ones are for later */
+u32 ce_GetModuleHandleW(u32 name) {
+    u32 h = name ? ce_native_dll(G(const WCHAR, name)) : exe.base;
+    if (!h) ce_last_error = ERROR_MOD_NOT_FOUND;
+    return h;
+}
+u32 ce_LoadLibraryW(u32 name) { return name ? ce_GetModuleHandleW(name) : 0; }
+u32 ce_LoadLibraryExW(u32 name, u32 file, u32 flags) { (void)file; (void)flags; return ce_LoadLibraryW(name); }
+u32 ce_FreeLibrary(u32 h) { (void)h; return 1; }
+u32 ce_DisableThreadLibraryCalls(u32 h) { (void)h; return 1; }
+static u32 proc_address(u32 module, u32 ordinal, const char *name) {
+    const ce_module_t *m = module ? ce_module_of(module) : NULL;
+    u32 fn = m ? ce_export(m, ordinal, name) : ce_native_proc(module, ordinal, name);
+    if (!fn) ce_last_error = ERROR_PROC_NOT_FOUND;
+    return fn;
+}
+u32 ce_GetProcAddressW(u32 module, u32 name) {  /* CE's takes a wide name, or an ordinal */
+    char s[96];
+    if (!(name >> 16)) return proc_address(module, name, NULL);
+    return ce_to_utf8(s, sizeof s, G(const WCHAR, name)) == ~0u ? 0 : proc_address(module, 0, s);
+}
+u32 ce_GetProcAddressA(u32 module, u32 name) { return name >> 16 ? proc_address(module, 0, G(const char, name)) : proc_address(module, name, NULL); }
+u32 ce_ReadProcessMemory(u32 process, u32 from, u32 to, u32 n, u32 done) { (void)process; ce_copy(G(void, to), G(void, from), n); if (done) *G(u32, done) = n; return 1; }
+u32 ce_WriteProcessMemory(u32 process, u32 to, u32 from, u32 n, u32 done) { return ce_ReadProcessMemory(process, from, to, n, done); }
+u32 ce_GetOwnerProcess(void) { return kdata.sys[2]; }
+u32 ce_GetCallerProcess(void) { return kdata.sys[2]; }
+void ce_SystemIdleTimerReset(void) { }
 u32 ce_GetModuleFileNameW(u32 module, u32 to, u32 cap) {
     if (module && module != exe.base) { ce_last_error = ERROR_MOD_NOT_FOUND; return 0; }
     if (!cap) return 0;
@@ -123,6 +152,7 @@ u32 ce_HeapSize(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; return ce
 u32 ce_memcpy(u32 d, u32 s, u32 n) { ce_copy(G(void, d), G(void, s), n); return d; }    /* CE's lets them overlap */
 u32 ce_memmove(u32 d, u32 s, u32 n) { ce_copy(G(void, d), G(void, s), n); return d; }
 u32 ce_memset(u32 d, u32 c, u32 n) { ce_fill(G(void, d), c, n); return d; }
+u32 ce_memchr(u32 s, u32 c, u32 n) { const char *h = G(const char, s), *p = memchr(h, (int)c, n); return p ? s + (u32)(p - h) : 0; }
 int ce_memcmp(u32 a, u32 b, u32 n) { return memcmp(G(void, a), G(void, b), n); }
 
 /* ---- strings: a result that points into an argument is relative to the argument ---- */
@@ -542,14 +572,6 @@ int ce_sprintf(u32 to, u32 fmt, ...) {
     va_end(ap);
     return n;
 }
-u32 ce_MessageBoxW(u32 owner, u32 s, u32 title, u32 type) {     /* until there are windows */
-    (void)owner; (void)type;
-    if (title) debug_wide(G(WCHAR, title));
-    plat_debug(": ");
-    if (s) debug_wide(G(WCHAR, s));
-    plat_debug("\n");
-    return 1;
-}
 
 /* ---- time, numbers ---- */
 
@@ -613,17 +635,59 @@ uint64_t ce___rt_sdiv(int d, int n) {
     return two((u32)q, (u32)n - (u32)q * (u32)d);
 }
 uint64_t ce___rt_udiv(u32 d, u32 n) { return d ? two(n / d, n % d) : 0; }
+int64_t ce___ll_div(int64_t n, int64_t d) { return !d ? 0 : d == -1 ? (int64_t)(0 - (uint64_t)n) : n / d; }     /* here it comes second */
+int64_t ce___ll_rem(int64_t n, int64_t d) { return !d || d == -1 ? 0 : n % d; }
+int64_t ce___ll_rshift(int64_t v, u32 n) { return v >> (n < 64 ? n : 63); }
 
 /* Programs have no FPU, we do: a call that costs hundreds of cycles on an XScale is one VMUL. */
 typedef union { u32 u; float f; } f32_t;
 typedef union { uint64_t u; u32 w[2]; double d; } f64_t;
-u32 ce___muls(f32_t a, f32_t b) { return (f32_t){ .f = a.f * b.f }.u; }
-u32 ce___itos(int v) { return (f32_t){ .f = (float)v }.u; }
+static inline u32 of_f(float f) { return (f32_t){ .f = f }.u; }
+static inline uint64_t of_d(double d) { return (f64_t){ .d = d }.u; }
+u32 ce___adds(f32_t a, f32_t b) { return of_f(a.f + b.f); }
+u32 ce___subs(f32_t a, f32_t b) { return of_f(a.f - b.f); }
+u32 ce___muls(f32_t a, f32_t b) { return of_f(a.f * b.f); }
+u32 ce___divs(f32_t a, f32_t b) { return of_f(a.f / b.f); }
+u32 ce___negs(u32 a) { return a ^ 0x80000000u; }
+uint64_t ce___addd(f64_t a, f64_t b) { return of_d(a.d + b.d); }
+uint64_t ce___subd(f64_t a, f64_t b) { return of_d(a.d - b.d); }
+uint64_t ce___muld(f64_t a, f64_t b) { return of_d(a.d * b.d); }
+uint64_t ce___divd(f64_t a, f64_t b) { return of_d(a.d / b.d); }
+uint64_t ce___negd(f64_t a) { a.w[1] ^= 0x80000000u; return a.u; }
+#define COMPARE(name, op) u32 ce___##name##s(f32_t a, f32_t b) { return a.f op b.f; } u32 ce___##name##d(f64_t a, f64_t b) { return a.d op b.d; }
+COMPARE(eq, ==) COMPARE(ne, !=) COMPARE(lt, <) COMPARE(le, <=) COMPARE(gt, >) COMPARE(ge, >=)
+u32 ce___itos(int v) { return of_f((float)v); }
+u32 ce___utos(u32 v) { return of_f((float)v); }
+u32 ce___i64tos(int64_t v) { return of_f((float)v); }
+u32 ce___u64tos(uint64_t v) { return of_f((float)v); }
+uint64_t ce___itod(int v) { return of_d(v); }
+uint64_t ce___utod(u32 v) { return of_d(v); }
+uint64_t ce___i64tod(int64_t v) { return of_d((double)v); }
+uint64_t ce___u64tod(uint64_t v) { return of_d((double)v); }
 int ce___stoi(f32_t a) { return (int)a.f; }
-uint64_t ce___stod(f32_t a) { return (f64_t){ .d = (double)a.f }.u; }
-uint64_t ce___muld(f64_t a, f64_t b) { return (f64_t){ .d = a.d * b.d }.u; }
-uint64_t ce___itod(int v) { return (f64_t){ .d = v }.u; }
-u32 ce___dtos(f64_t a) { return (f32_t){ .f = (float)a.d }.u; }
+u32 ce___stou(f32_t a) { return a.f < 0 ? (u32)(int)a.f : (u32)a.f; }
+int64_t ce___stoi64(f32_t a) { return (int64_t)a.f; }
+uint64_t ce___stou64(f32_t a) { return (uint64_t)a.f; }
+uint64_t ce___stod(f32_t a) { return of_d((double)a.f); }
 int ce___dtoi(f64_t a) { return (int)a.d; }
-uint64_t ce_sqrt(f64_t a) { return (f64_t){ .d = sqrt(a.d) }.u; }
-uint64_t ce_sin(f64_t a) { return (f64_t){ .d = sin(a.d) }.u; }
+u32 ce___dtou(f64_t a) { return a.d < 0 ? (u32)(int)a.d : (u32)a.d; }
+int64_t ce___dtoi64(f64_t a) { return (int64_t)a.d; }
+uint64_t ce___dtou64(f64_t a) { return (uint64_t)a.d; }
+u32 ce___dtos(f64_t a) { return of_f((float)a.d); }
+#define MATH(f) uint64_t ce_##f(f64_t a) { return of_d(f(a.d)); }
+MATH(sqrt) MATH(sin) MATH(cos) MATH(tan) MATH(asin) MATH(acos) MATH(atan) MATH(sinh) MATH(cosh) MATH(tanh)
+MATH(exp) MATH(log) MATH(log10) MATH(floor) MATH(ceil) MATH(fabs)
+uint64_t ce_pow(f64_t a, f64_t b) { return of_d(pow(a.d, b.d)); }
+uint64_t ce_atan2(f64_t a, f64_t b) { return of_d(atan2(a.d, b.d)); }
+uint64_t ce_fmod(f64_t a, f64_t b) { return of_d(fmod(a.d, b.d)); }
+uint64_t ce_ldexp(f64_t a, int n) { return of_d(ldexp(a.d, n)); }
+uint64_t ce_frexp(f64_t a, u32 e) { return of_d(frexp(a.d, G(int, e))); }
+uint64_t ce_modf(f64_t a, u32 whole) { double w; f64_t r = { .d = modf(a.d, &w) }, k = { .d = w }; memcpy(G(void, whole), &k, 8); return r.u; }
+uint64_t ce_strtod(u32 s, u32 end) {
+    char *h = G(char, s), *e;
+    double d = strtod(h, &e);
+    if (end) *G(u32, end) = back(s, h, e);
+    return of_d(d);
+}
+uint64_t ce_atof(u32 s) { return ce_strtod(s, 0); }
+void ce__purecall(void) { plat_debug("[ce] a pure virtual function was called\n"); xlat_exit(3); }

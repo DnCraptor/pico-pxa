@@ -12,6 +12,8 @@ Copy the whole folder to the root of the card: `run` and the menu of Win+F12 loo
 | `copy.exe` | `tests/ce/copy.c`: 600 blocks copied and filled, large ones past the cache, and compared | `0 bytes wrong`, `exit code 0` |
 | `threads.exe` | `tests/ce/threads.c`: threads, events, mutexes, semaphores, critical sections, priorities; the time of 20000 switches | every line `ok`, `0 wrong`, `exit code 0` |
 | `files.exe` | `tests/ce/files.c`: files, folders, C's streams, the registry, the calendar. Works in `\PXA\test files` and deletes it | every line `ok`, `0 wrong`, `exit code 0`; `this was run N` counts up with each run, from the registry |
+| `window.exe` | `tests/ce/window.c`: windows, messages, drawing. It checks itself, then a window stays: the left button draws, the right one clears, keys show what they give, `Esc` or the cross ends it. `window.exe quick` does not stay | every line `ok`, `0 wrong`, `exit code 0` |
+| `wave.exe` | `tests/ce/wave.c`: `waveOut`, in silence for now: every block back in its order and time | every line `ok`, `0 wrong`, `exit code 0`, in 4 seconds |
 | `fault.exe` | `tests/ce/fault.c`: goes wrong in the way its argument says, 1 to 7: `run fault.exe 1` | the program ends with the address and the registers, `exit code -1073741819` or `-1073741795`, and the console goes on. The next run says `the last way: 1` |
 
 The benchmark's results, whatever the time: loops `b5c12bef`, calls `000cb228`, scattered

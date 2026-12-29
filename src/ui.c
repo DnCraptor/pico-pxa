@@ -17,6 +17,8 @@
 
 #include "board_name.h"
 #include "card.h"
+#include "input.h"
+#include "screen.h"
 #include "terminal.h"
 #include "ui.h"
 
@@ -31,13 +33,13 @@ static bool program_waits;
 
 #define CONFIG "config.ini"
 enum { VIDEO_AUTO, VIDEO_HDMI, VIDEO_VGA };
-typedef struct { uint32_t video, cpu, psram; } settings_t;      /* the clocks in MHz */
-static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ }, edited;
+typedef struct { uint32_t video, cpu, psram, portrait; } settings_t;    /* the clocks in MHz */
+static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0 }, edited;
 
 /* The clocks: this image's own, which its board is tuned for, and lower ones, always safe */
 static const uint16_t cpu_choice[] = { FRANK_CPU_MHZ, 504, 378, 252 };
 static const uint16_t psram_choice[] = { FRANK_PSRAM_MHZ, 126, 101, 84, 63 };
-static const char *const video_name[] = { "auto", "hdmi", "vga" };
+static const char *const video_name[] = { "auto", "hdmi", "vga" }, *const screen_name[] = { "320x240", "240x320" };
 
 static bool can_choose_video(void) {
 #if FRANK_VIDEO_AUTO
@@ -60,6 +62,7 @@ void ui_settings_load(void) {
         uint32_t v = strtoul(value, NULL, 10);
         if (!strcmp(name, "video"))
             for (uint32_t i = 0; i < count_of(video_name); i++) if (!strcmp(value, video_name[i])) set.video = i;
+        if (!strcmp(name, "screen")) set.portrait = screen_portrait = strcmp(value, screen_name[1]) == 0;
         if (!strcmp(name, "cpu_mhz"))
             for (uint32_t i = 0; i < count_of(cpu_choice); i++) if (v == cpu_choice[i] && v <= FRANK_CPU_MHZ) set.cpu = v;
         if (!strcmp(name, "psram_mhz"))
@@ -78,8 +81,8 @@ static bool settings_save(void) {
     static FIL f;
     char text[128];
     UINT done = 0;
-    int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\n", video_name[edited.video],
-                     (unsigned long)edited.cpu, (unsigned long)edited.psram);
+    int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\nscreen = %s\r\n", video_name[edited.video],
+                     (unsigned long)edited.cpu, (unsigned long)edited.psram, screen_name[edited.portrait]);
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
     bool ok = f_write(&f, text, n, &done) == FR_OK && done == (UINT)n;
     return f_close(&f) == FR_OK && ok;
@@ -94,34 +97,38 @@ static void turn(uint32_t *value, const uint16_t *choice, uint32_t n, bool up) {
     if (best) *value = best;
 }
 
-enum { S_VIDEO, S_CPU, S_PSRAM, S_ROWS };
+enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_ROWS };
 static bool settings_changed(void) { return memcmp(&set, &edited, sizeof set); }
+/* All but the programs' screen are for the start */
+static bool needs_restart(void) { return set.video != edited.video || set.cpu != edited.cpu || set.psram != edited.psram; }
 
 static void draw_settings(void) {
     char value[S_ROWS][24];
-    static const char *const label[S_ROWS] = { "Monitor:", "RP2350 clock:", "PSRAM clock, at most:" };
+    static const char *const label[S_ROWS] = { "Monitor:", "RP2350 clock:", "PSRAM clock, at most:", "Programs' screen:" };
     static const char *const video[] = { "Auto", "HDMI", "VGA" };
     if (can_choose_video()) snprintf(value[S_VIDEO], sizeof value[0], "< %s >", video[edited.video]);
     else snprintf(value[S_VIDEO], sizeof value[0], "%s", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI");
     snprintf(value[S_CPU], sizeof value[0], "< %lu MHz >", (unsigned long)edited.cpu);
     snprintf(value[S_PSRAM], sizeof value[0], "< %lu MHz >", (unsigned long)edited.psram);
+    snprintf(value[S_SCREEN], sizeof value[0], "< %s >", screen_name[edited.portrait]);
     for (uint32_t i = 0; i < S_ROWS; i++) window_line(2 + i, i == picked ? ST_PICKED : ST_NORMAL, "  %-30s%s", label[i], value[i]);
 
     uint32_t hz = clock_get_hz(clk_sys), div = (qmi_hw->m[1].timing & QMI_M1_TIMING_CLKDIV_BITS) >> QMI_M1_TIMING_CLKDIV_LSB;
-    window_line(6, ST_DIM, "  pico-pxa %s on %s", PXA_VERSION, FRANK_BOARD_NAME);
-    window_line(7, ST_DIM, "  Now: RP2350 %lu MHz, PSRAM %u MB at %lu MHz", (unsigned long)(hz / 1000000),
+    window_line(7, ST_DIM, "  pico-pxa %s on %s", PXA_VERSION, FRANK_BOARD_NAME);
+    window_line(8, ST_DIM, "  Now: RP2350 %lu MHz, PSRAM %u MB at %lu MHz", (unsigned long)(hz / 1000000),
                 (unsigned)(frank_psram_size() >> 20), (unsigned long)(hz / 1000000 / (div ? div : 256)));
-    window_line(8, ST_DIM, "  Free: SRAM %u KB, PSRAM %u KB", (unsigned)(frank_sram_free() >> 10), (unsigned)(frank_psram_free() >> 10));
-    window_line(9, ST_DIM, "  Picture: %s (%s)", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI", frank_video_backend());
-    if (settings_changed()) window_line(11, ST_WARNING, "  The changes take effect after a restart");
-    else window_line(11, ST_NORMAL, " ");
-    window_line(12, ST_TITLE, "  \x18\x19: item  \x1b\x1a: change  Enter: %s  Esc: cancel", settings_changed() ? "save and restart" : "close");
+    window_line(9, ST_DIM, "  Free: SRAM %u KB, PSRAM %u KB", (unsigned)(frank_sram_free() >> 10), (unsigned)(frank_psram_free() >> 10));
+    window_line(10, ST_DIM, "  Picture: %s (%s)", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI", frank_video_backend());
+    if (needs_restart()) window_line(12, ST_WARNING, "  The changes take effect after a restart");
+    else window_line(12, ST_NORMAL, " ");
+    window_line(13, ST_TITLE, "  \x18\x19: item  \x1b\x1a: change  Enter: %s  Esc: cancel",
+                needs_restart() ? "save and restart" : settings_changed() ? "save" : "close");
 }
 static void open_settings(void) {
     shown = W_SETTINGS;
     edited = set;
     picked = 0;
-    window_open(14, " Settings ");
+    window_open(15, " Settings ");
     draw_settings();
 }
 
@@ -311,13 +318,20 @@ bool ui_key(const frank_key_t *k) {
             bool up = k->key == 0x4f;
             if (picked == S_VIDEO && can_choose_video()) edited.video = (edited.video + (up ? 1 : 2)) % 3;
             if (picked == S_CPU) turn(&edited.cpu, cpu_choice, count_of(cpu_choice), up);
+            if (picked == S_SCREEN) edited.portrait ^= 1;
             if (picked == S_PSRAM) turn(&edited.psram, psram_choice, count_of(psram_choice), up);
         }
         draw_settings();
         if (esc || (enter && !settings_changed())) close();
         else if (enter) {
-            if (settings_save()) frank_reboot_clean(false);
-            window_line(11, ST_WARNING, "  Cannot write %s%s on the card", card_folder, CONFIG);
+            if (settings_save()) {
+                if (needs_restart()) frank_reboot_clean(false);
+                set = edited;
+                screen_portrait = set.portrait;
+                close();
+                break;
+            }
+            window_line(12, ST_WARNING, "  Cannot write %s%s on the card", card_folder, CONFIG);
         }
         break;
     case W_DEVICES:
@@ -386,12 +400,11 @@ void ui_poll(void) {
 }
 
 void ui_poll_running(void) {
-#if !FRANK_USB_HOST                             /* murr's USB host is not for interrupts */
     frank_input_poll();
     for (frank_key_t k; frank_input_key(&k);) {
-        if (!k.down) continue;
-        if (k.key == 0x4c && k.modifiers & MOD_CTRL && k.modifiers & MOD_ALT) frank_reboot_clean(false);
-        if (k.modifiers & MOD_WIN && k.key >= 0x43 && k.key <= 0x45) wanted = k.key;
+        if (k.down && k.key == 0x4c && k.modifiers & MOD_CTRL && k.modifiers & MOD_ALT) frank_reboot_clean(false);
+        if (k.modifiers & MOD_WIN && k.key >= 0x43 && k.key <= 0x45) { if (k.down) wanted = k.key; }
+        else input_key(k.key, k.down);
     }
-#endif
+    input_mouse();
 }

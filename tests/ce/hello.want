@@ -1,5 +1,5 @@
 instance X, previous 0, command line "one two", show 5
-path \test.exe, 9 characters
+path \Storage Card\PXA\test.exe, 26 characters
 sorted: alpha, bravo, charlie, delta, echo; compared: yes
 narrow:  3000|42   |-0042|+7, ok
 20! = 2432902008176640000

@@ -1,10 +1,13 @@
 /*
  * pico-pxa: runs a Windows CE program (an ARM PE file) with the native API of src/ce, on a
- * Cortex-M33. The debug port is the console.
+ * Cortex-M33. The debug port is the console. FILE.input is what the keyboard and the mouse do, and
+ * when to take a picture of the screen: see input().
  * SPDX-License-Identifier: MIT
  */
+#include <stdlib.h>
+
 #include "host.h"
-#include "ce.h"
+#include "gwe.h"
 #include "ff.h"
 #include "diskio.h"
 
@@ -61,16 +64,105 @@ void plat_debug(const char *s) { say(s); }
 uint32_t plat_ticks(void) { return ticks() / MS; }
 uint32_t plat_tick_clocks(void) { return MS; }
 
-/* ---- the card: 2 MB of memory. A file PROGRAM.img on the PC, if it is there, is its contents. ---- */
+/* ---- the screen, the keyboard, the mouse ---- */
 
-static uint32_t image;                                  /* that file */
+#ifndef SCREEN_W
+#define SCREEN_W 320
+#define SCREEN_H 240
+#endif
+#define SCREEN 0x80b00000u
+static uint32_t scratch[PLAT_SCRATCH / 4];
+static bool screen;
+static uint32_t cursor[3];
+bool plat_screen(plat_screen_t *s) {
+    *s = (plat_screen_t){ (uint16_t *)(uintptr_t)SCREEN, SCREEN_W, SCREEN_H, SCREEN_W * 2, scratch };
+    memset(s->pixels, 0, SCREEN_W * SCREEN_H * 2);
+    return screen = true;
+}
+void plat_screen_end(void) { screen = false; }
+void plat_screen_size(int32_t *w, int32_t *h) { *w = SCREEN_W; *h = SCREEN_H; }
+void plat_cursor(uint32_t shape, int32_t x, int32_t y) { cursor[0] = shape; cursor[1] = (uint32_t)x; cursor[2] = (uint32_t)y; }
+const uint32_t plat_input_wait = 5;
+
+static char script[8192], *line = script;       /* FILE.input */
+static void picture(const char *name, uint32_t n) {             /* the pixels, 5-6-5: tests/shot.py makes a PNG of them */
+    char path[200];
+    if (n >= sizeof path) return;
+    memcpy(path, name, n);
+    path[n] = 0;
+    uint32_t a[3] = { (uint32_t)(uintptr_t)path, 5, n }, f = semihost(1, a), size[2] = { SCREEN_W, SCREEN_H };
+    if (f == ~0u) return;
+    uint32_t h[3] = { f, (uint32_t)(uintptr_t)size, 8 }, w[3] = { f, SCREEN, SCREEN_W * SCREEN_H * 2 };
+    semihost(5, h);
+    semihost(5, w);
+    semihost(2, &f);
+    sayf("[screen] %s at %u ms, %s, pointer %u at %u, %u\n", path, plat_ticks(), screen ? "in use" : "not in use", cursor[0], cursor[1], cursor[2]);
+}
+/* A line: the time in ms, then: mouse X Y BUTTONS; key VK (pressed and released); down VK; up VK;
+ * shot FILE; end CODE. VK in hexadecimal. A line whose time is +N comes N ms after the one before. */
+void plat_input_poll(void) {
+    static bool inside;
+    static uint32_t last;
+    if (inside) return;
+    inside = true;
+    for (;;) {
+        char *p = line, *what;
+        bool after = *p == '+';
+        if (after) p++;
+        uint32_t ms = strtoul(p, &what, 10) + (after ? last : 0);
+        if (what == p || (int32_t)(plat_ticks() - ms) < 0) break;
+        last = ms;
+        line = strchr(what, '\n');
+        line = line ? line + 1 : script + sizeof script - 1;
+        while (*what == ' ') what++;
+        char *arg = what;
+        while (*arg > ' ') arg++;
+        while (*arg == ' ') arg++;
+        uint32_t vk = strtoul(arg, NULL, 16);
+        if (!strncmp(what, "mouse", 5)) { char *q = arg; int32_t x = strtol(q, &q, 10), y = strtol(q, &q, 10); ce_input_mouse_at(x, y, strtoul(q, NULL, 10)); }
+        else if (!strncmp(what, "key", 3)) { ce_input_key(vk, true); ce_input_key(vk, false); }
+        else if (!strncmp(what, "down", 4)) ce_input_key(vk, true);
+        else if (!strncmp(what, "up", 2)) ce_input_key(vk, false);
+        else if (!strncmp(what, "shot", 4)) picture(arg, strcspn(arg, "\r\n"));
+        else if (!strncmp(what, "end", 3)) { inside = false; xlat_exit(vk); }
+    }
+    inside = false;
+}
+static void script_open(const char *program) {
+    char name[200];
+    strncpy(name, program, sizeof name - 8);
+    strcat(name, ".input");
+    uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a), r[3] = { f, (uint32_t)(uintptr_t)script, sizeof script - 1 };
+    if (f == ~0u) return;
+    semihost(6, r);
+    semihost(2, &f);
+}
+
+/* ---- the card: 2 MB of memory. A file PROGRAM.img on the PC, if it is there, is its contents;
+ * a larger one is the card itself. ---- */
+
+static uint32_t image, disk_bytes = DISK_BYTES;         /* that file */
+static DRESULT direct(uint32_t op, const void *p, LBA_t at, UINT n) {
+    uint32_t seek[2] = { image, (uint32_t)at * 512 }, a[3] = { image, (uint32_t)(uintptr_t)p, n * 512 };
+    return semihost(0x0a, seek) == 0 && semihost(op, a) == 0 ? RES_OK : RES_ERROR;
+}
 DSTATUS disk_initialize(BYTE d) { return d ? STA_NOINIT : 0; }
 DSTATUS disk_status(BYTE d) { return d ? STA_NOINIT : 0; }
-DRESULT disk_read(BYTE d, BYTE *to, LBA_t at, UINT n) { (void)d; memcpy(to, (void *)(uintptr_t)(DISK + (uint32_t)at * 512), n * 512); return RES_OK; }
-DRESULT disk_write(BYTE d, const BYTE *from, LBA_t at, UINT n) { (void)d; memcpy((void *)(uintptr_t)(DISK + (uint32_t)at * 512), from, n * 512); return RES_OK; }
+DRESULT disk_read(BYTE d, BYTE *to, LBA_t at, UINT n) {
+    (void)d;
+    if (disk_bytes > DISK_BYTES) return direct(6, to, at, n);
+    memcpy(to, (void *)(uintptr_t)(DISK + (uint32_t)at * 512), n * 512);
+    return RES_OK;
+}
+DRESULT disk_write(BYTE d, const BYTE *from, LBA_t at, UINT n) {
+    (void)d;
+    if (disk_bytes > DISK_BYTES) return direct(5, from, at, n);
+    memcpy((void *)(uintptr_t)(DISK + (uint32_t)at * 512), from, n * 512);
+    return RES_OK;
+}
 DRESULT disk_ioctl(BYTE d, BYTE what, void *to) {
     (void)d;
-    if (what == GET_SECTOR_COUNT) *(LBA_t *)to = DISK_BYTES / 512;
+    if (what == GET_SECTOR_COUNT) *(LBA_t *)to = disk_bytes / 512;
     if (what == GET_BLOCK_SIZE) *(DWORD *)to = 1;
     return RES_OK;
 }
@@ -86,7 +178,11 @@ static void card_open(const char *program) {
     strcat(name, ".img");
     uint32_t a[3] = { (uint32_t)(uintptr_t)name, 3, strlen(name) };     /* "r+b" */
     image = semihost(1, a);
-    if (image != ~0u) { uint32_t r[3] = { image, DISK, DISK_BYTES }; semihost(6, r); }
+    if (image != ~0u) {
+        uint32_t r[3] = { image, DISK, DISK_BYTES }, bytes = semihost(0x0c, &image);
+        if (bytes > DISK_BYTES) disk_bytes = bytes;
+        else semihost(6, r);
+    }
     if (f_mount(&fs, "", 1) != FR_OK) {
         MKFS_PARM how = { FM_ANY, 0, 0, 0, 0 };
         if (f_mkfs("", &how, (void *)(uintptr_t)(HEAP_LO), 65536) != FR_OK || f_mount(&fs, "", 1) != FR_OK) { sayf("no card\n"); quit(2); }
@@ -96,9 +192,7 @@ static void card_open(const char *program) {
 static void card_close(void) {
     f_mount(NULL, "", 0);
     if (image == ~0u) return;
-    uint32_t seek[2] = { image, 0 }, w[3] = { image, DISK, DISK_BYTES };
-    semihost(0x0a, seek);
-    semihost(5, w);
+    if (disk_bytes == DISK_BYTES) direct(5, (void *)(uintptr_t)DISK, 0, DISK_BYTES / 512);
     semihost(2, &image);
 }
 
@@ -154,6 +248,7 @@ int main(void) {
     uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a);
     if (f == ~0u) { sayf("no %s\n", name); quit(2); }
 
+    script_open(name);
     card_open(name);                                    /* it borrows the heap */
     heap_init();
     xlat_init(arena, sizeof arena);

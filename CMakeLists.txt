@@ -93,7 +93,10 @@ if(FRANK_CONSOLE STREQUAL "uart")
 endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/terminal.c src/ui.c src/card.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/file.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
+set(SOURCES src/main.c src/terminal.c src/screen.c src/input.c src/ui.c src/card.c
+    src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/file.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c
+    src/ce/window.c src/ce/message.c src/ce/gdi.c src/ce/region.c src/ce/text.c src/ce/font.c src/ce/resource.c src/ce/msgbox.c src/ce/gx.c src/ce/wave.c
+    src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
 set_source_files_properties(${SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
@@ -102,16 +105,18 @@ target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
 set_source_files_properties(src/xlat/xlat_rt.S PROPERTIES COMPILE_DEFINITIONS "XLAT_ASM_SECTION=.time_critical.xlat_rt")
 set(COLD "_COLD_BSS=__attribute__((section(\".psram_bss\")))")
 set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT${COLD}")
-set_source_files_properties(src/ce/coredll_tab.c src/ce/thread.c src/ce/registry.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
+set_source_files_properties(src/ce/coredll_tab.c src/ce/thread.c src/ce/registry.c src/ce/gdi.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 
 target_link_libraries(pico_pxa frank_storage frank_video frank_input hardware_exception)
 target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}"
-    FRANK_INPUT_NO_MOUSE=1)         # until there are windows; its pin on M2 may be the PSRAM's (GPIO0)
+    FRANK_VIDEO_MAX_W=640)          # the only mode here; the lines' buffers are for that
 if(FRANK_BOARD STREQUAL "M2")       # in the banner and the settings: src/board_name.h
     target_compile_definitions(pico_pxa PRIVATE FRANK_BOARD_IS_M2=1)
 endif()
 set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/board_name.h")
+set_source_files_properties(${FRANK_SDK_DIR}/drivers/input/ps2/ps2.c PROPERTIES
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/ps2_mouse.h")
 if(FRANK_CONSOLE STREQUAL "usb" AND FRANK_USB_HOST STREQUAL "none")     # Win+F10: src/card.c
     target_compile_definitions(pico_pxa PRIVATE PXA_USB_DISK=1 CFG_TUD_MSC=1 CFG_TUD_MSC_EP_BUFSIZE=4096)
     target_link_options(pico_pxa PRIVATE -Wl,--wrap=tud_descriptor_configuration_cb)

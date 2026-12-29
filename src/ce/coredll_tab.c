@@ -23,11 +23,14 @@ static const struct { uint16_t ordinal; void (*fn)(void); const char *name; } ex
 #define N_EXPORTS (sizeof exports / sizeof *exports)
 
 /* Implemented, but the ordinal is not known: found by name only */
-#define NAMES(X) X(strtoul) X(atoi) X(atol) X(abs) X(vswprintf) X(strspn) X(wcsspn) X(wcscspn) X(wcstoul) \
-    X(_ltoa) X(_ultoa) X(_ultow) X(_wcslwr) X(_wcsupr) X(setvbuf) X(GetStoreInformation) X(RegFlushKey) \
+#define NAMES(X) X(strtoul) X(abs) X(vswprintf) X(strspn) X(wcsspn) X(wcscspn) X(wcstoul) \
+    X(_ltoa) X(_ultoa) X(_ultow) X(setvbuf) X(GetStoreInformation) X(RegFlushKey) \
     X(OpenEventW) X(TryEnterCriticalSection) X(CeSetThreadPriority) X(CeGetThreadPriority) \
     X(CeSetThreadQuantum) X(CeGetThreadQuantum) X(InterlockedIncrement) X(InterlockedDecrement) \
-    X(InterlockedExchange) X(InterlockedExchangeAdd) X(InterlockedTestExchange)
+    X(InterlockedExchange) X(InterlockedExchangeAdd) X(InterlockedTestExchange) \
+    X(GetProcAddressA) X(LoadLibraryExW) X(keybd_event) X(mouse_event) X(SendInput) X(GetMessageTime) X(InSendMessage) \
+    X(InvalidateRgn) X(ValidateRgn) X(MapVirtualKeyW) X(SendMessageTimeout) X(SetBitmapBits) X(SetDIBitsToDevice) X(GetCharWidth32) X(TransparentImage) \
+    X(acos) X(asin) X(atan) X(fmod) X(ldexp) X(ceil) X(fabs) X(sinh) X(cosh) X(tanh) X(strtod) X(atof)
 #define X(name) extern void ce_##name(void) __attribute__((weak));
 NAMES(X)
 #undef X
@@ -91,15 +94,36 @@ static uint32_t stub(const char *dll, uint32_t ordinal, const char *name) {
     return ((uint32_t)(uintptr_t)ce_stubs & ~1u) + i * 6 + 1;
 }
 
-uint32_t ce_import(const char *dll, uint32_t ordinal, const char *name) {
+/* 0: we do not have it */
+static uint32_t find(const char *dll, uint32_t ordinal, const char *name) {
     void (*fn)(void) = NULL;
+    if (name && same_dll(dll, "gx")) return ce_gx_proc(name);
     if (same_dll(dll, "coredll")) {
         for (uint32_t i = 0; i < N_EXPORTS; i++)
             if (name ? !strcmp(name, exports[i].name) : exports[i].ordinal == ordinal) { fn = exports[i].fn; break; }
         if (name && !fn) for (uint32_t i = 0; i < sizeof by_name / sizeof *by_name; i++)
             if (!strcmp(name, by_name[i].name)) fn = by_name[i].fn;
     }
-    return fn ? (uint32_t)(uintptr_t)fn : stub(dll, ordinal, name);
+    return (uint32_t)(uintptr_t)fn;
+}
+uint32_t ce_import(const char *dll, uint32_t ordinal, const char *name) {
+    uint32_t fn = find(dll, ordinal, name);
+    return fn ? fn : stub(dll, ordinal, name);
+}
+
+/* Modules without a file: the handle is the name's address */
+static const char *const natives[] = { "coredll", "gx" };
+enum { N_NATIVES = sizeof natives / sizeof *natives };
+uint32_t ce_native_dll(const WCHAR *path) {
+    char name[24];
+    for (const WCHAR *p = path; *p; p++) if (*p == '\\' || *p == '/') path = p + 1;
+    if (ce_to_utf8(name, sizeof name, path) == ~0u) return 0;
+    for (uint32_t i = 0; i < N_NATIVES; i++) if (same_dll(name, natives[i])) return (uint32_t)(uintptr_t)&natives[i];
+    return 0;
+}
+uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name) {
+    for (uint32_t i = 0; i < N_NATIVES; i++) if (module == (uint32_t)(uintptr_t)&natives[i]) return find(natives[i], ordinal, name);
+    return 0;
 }
 
 /* 0xF0010000 - (object << 8 | method) * 4, kfuncs.h's IMPLICIT_CALL. Object 0 is the kernel, 2 the

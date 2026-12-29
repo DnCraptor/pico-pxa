@@ -2,7 +2,8 @@
 
 Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulating the board:
 the program's own code is translated from ARMv5TE to Thumb-2 as it runs, and the API it calls is
-native code. First sketch: console programs with threads, files and a registry, no windows yet.
+native code. So far: threads, files, a registry, windows, drawing and GAPI; no menus, dialogs or controls
+yet, and sound plays in silence.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
@@ -30,25 +31,28 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.31.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.30 to v0.31 for a small
-one, to v0.40 for a large one, to v1.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.40.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.40 to v0.41 for a small
+one, to v0.50 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
 an 80x30 console; with a PS/2 keyboard, `run bench.exe` there runs `\PXA\bench.exe`, `ls` lists the
 folder, `type scummvm.ini` shows a text file, `help` the commands. A program sees `\PXA` as its root `\`,
-the whole card as `\Storage Card`, and its registry is the text file `\PXA\registry.reg`. The keys, as in murm386:
+the whole card as `\Storage Card`, and its registry is the text file `\PXA\registry.reg`. A program with
+windows gets the monitor, 320x240 (or 240x320) doubled, with a PS/2 keyboard and mouse; the console comes back when it ends.
+The keys, as in murm386:
 
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back |
-| Win+F11 | settings: the monitor, the clocks of the RP2350 and the PSRAM (`\PXA\config.ini`) |
+| Win+F11 | settings: the monitor, the programs' screen, the clocks of the RP2350 and the PSRAM (`\PXA\config.ini`) |
 | Win+F12 | devices: the card, the USB disk, a program to run, a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 
 The same console is on the board's own USB port (CDC), where a command is `~C run bench.exe~`. With
-`-DFRANK_CONSOLE=uart` it is on the UART and the USB port takes a keyboard or a stick (`1:/`), so
+`-DFRANK_CONSOLE=uart` it is on the UART and the USB port takes a keyboard, a mouse or a stick (`1:/`), so
 Win+F10 is not there. `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only.
 
-MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`.
+MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`; the font, the
+regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`.

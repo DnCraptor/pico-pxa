@@ -36,6 +36,10 @@ extern uint32_t ce_missing_imports;             /* since the start */
 void ce_missing_init(void);
 /* The same for a system call made directly: xlat_kernel_hook */
 uint32_t ce_kernel_call(uint32_t guest);
+uint32_t ce_gx_proc(const char *name);          /* gx.c: gx.dll's; 0: it has none */
+/* LoadLibrary and GetProcAddress for the DLLs that are native code; 0: there is none */
+uint32_t ce_native_dll(const WCHAR *name);
+uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name);
 
 /* ---- coredll.c ---- */
 
@@ -43,6 +47,8 @@ uint32_t ce_kernel_call(uint32_t guest);
 void ce_process_init(const ce_module_t *exe, const WCHAR *path, const WCHAR *cmdline);
 /* Runs it on the stack [lo, hi) and returns its exit code; its files are closed then. */
 uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, const WCHAR *cmdline, uint32_t show);
+
+const ce_module_t *ce_module_of(uint32_t h);     /* 0: the program */
 
 /* UTF-16 and UTF-8. Both end `to` with a 0 and return the length without it, ~0: it was too long. */
 uint32_t ce_to_utf8(char *to, uint32_t cap, const WCHAR *s);
@@ -59,6 +65,7 @@ static inline const uint32_t *ce_raw(va_list ap) { union { va_list v; const uint
 typedef struct {
     uint32_t tls[64];                           /* TLS_MINIMUM_AVAILABLE */
     uint32_t error;                             /* GetLastError */
+    void *queue;                                /* message.c's */
 } ce_thread_data_t;
 extern ce_thread_data_t *ce_data;               /* the running thread's (coredll.c) */
 #define ce_last_error ce_data->error
@@ -69,6 +76,12 @@ uint32_t ce_stack_size(uint32_t asked);         /* what it gets */
 void ce_threads_init(uint32_t *process);        /* the process's handle */
 /* The program's first thread runs `entry`; returns when the program ends. */
 uint32_t ce_threads_run(uint32_t entry, uint32_t stack_lo, uint32_t stack_hi, const uint32_t args[4]);
+/* Threads for message.c, by handle. ce_wait_or_message: like WaitForMultipleObjects, but
+ * ce_thread_wake() and new input (ce_input_waits) end it too: then the result is n. */
+uint32_t ce_thread_self(void);
+ce_thread_data_t *ce_thread_data(uint32_t thread);              /* NULL: it runs no more */
+uint32_t ce_wait_or_message(uint32_t n, uint32_t handles, uint32_t ms);
+void ce_thread_wake(uint32_t thread);
 /* All TLS slots `slot` are 0 from now on. */
 void ce_threads_clear_slot(uint32_t slot);
 void ce_isr_pendsv(void);                       /* for the vector table */
@@ -102,6 +115,10 @@ void ce_registry_end(void);
 void ce_clock_set(const char *date, const char *time);  /* "Dec 29 2026", "01:23:45": __DATE__, __TIME__ */
 uint32_t ce_fat_time(void);                     /* now, for FatFs's get_fattime() */
 uint64_t ce_from_fat(uint32_t date_time);       /* a FILETIME */
+
+/* ---- wave.c ---- */
+
+void waves_end(void);
 
 /* ---- block.c ---- */
 

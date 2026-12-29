@@ -75,16 +75,16 @@ static bool card_path(char to[PATH_BYTES], const WCHAR *s, int *top) {
     if (end == n && n > 3) to[n - 1] = 0;       /* "0:/PXA", but "0:/" */
     return true;
 }
-/* FatFs's name to CE's, for the program's own path */
+/* FatFs's name to CE's, for the program's own path: always with the volume. Programs take the folder
+ * they are in from it by cutting the name off, and for one in \ nothing would be left. */
 void ce_name_of(WCHAR *to, u32 cap, const char *path) {
     char full[PATH_BYTES] = "0:";
     WCHAR wide[MAX_PATH];
     strncpy(full + (path[0] && path[1] == ':' ? 0 : 2), path, sizeof full - 3);
     const char *rest = full;
-    u32 at = 0, n = strlen(root);
+    u32 at = 0;
     to[at++] = '\\';
-    if (!strncmp(full, root, n)) rest += n;
-    else for (u32 i = 0; i < VOLUMES; i++) if (!strncmp(full, volumes[i].path, 3)) {
+    for (u32 i = 0; i < VOLUMES; i++) if (!strncmp(full, volumes[i].path, 3)) {
         for (const WCHAR *v = volumes[i].name; *v; v++) to[at++] = *v;
         rest += 2;
     }

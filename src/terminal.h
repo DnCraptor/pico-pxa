@@ -7,6 +7,9 @@
 
 #include <stdint.h>
 
+/* Core 1's lines, of the text or of a program's screen: 640 bytes each */
+extern uint8_t terminal_lines[4][640];
+
 /* Before frank_init(): what stdio prints from now on is kept for the screen. */
 void terminal_init(void);
 /* After frank_init(): the picture, on core 1, and the keyboard. */

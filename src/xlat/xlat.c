@@ -16,7 +16,7 @@ enum { S_CTX = 16, S_L1 = 17, S_R12 = 18, S_U = 19, S_LR = 22 };    /* xlat_rt.S
 #define L1_BITS   10                /* xlat_rt.S has it too */
 #define L2_SIZE   4096
 #define MAX_REGIONS 2048
-#define MAX_CHECKS 1024             /* a power of two; three quarters are used */
+#define MAX_CHECKS 8192             /* a power of two; three quarters are used */
 #define RET_MAGIC 0xffff0ff0u       /* xlat_rt.S: the return address of xlat_call() */
 
 #ifndef XLAT_COLD_BSS               /* tables looked at only on a miss: PSRAM in the firmware */

@@ -29,7 +29,7 @@ static uint32_t cx, cy;                         /* where the next character goes
 static uint8_t window[WINDOW_ROWS][WINDOW_COLS], window_style[WINDOW_ROWS];
 static volatile uint32_t window_rows;
 static uint32_t pixels[STYLES][16];             /* four of a glyph's bits as four pixels */
-static uint8_t lines[4][COLS * 8] __attribute__((aligned(4)));
+uint8_t terminal_lines[4][COLS * 8] __attribute__((aligned(4)));
 
 static __always_inline uint32_t *draw(uint32_t *out, const uint8_t *s, uint32_t n, const uint8_t *glyphs, const uint32_t *px) {
     while (n--) {
@@ -40,7 +40,7 @@ static __always_inline uint32_t *draw(uint32_t *out, const uint8_t *s, uint32_t 
     return out;
 }
 static const uint8_t *__not_in_flash_func(row)(uint32_t y) {
-    uint32_t *line = (uint32_t *)lines[y & 3];
+    uint32_t *line = (uint32_t *)terminal_lines[y & 3];
     const uint8_t *glyphs = font_8x16 + y % CELL_H;
     uint32_t r = y / CELL_H, at = cursor - r * COLS;
     draw(line, text[r], COLS, glyphs, pixels[ST_CONSOLE]);
@@ -53,7 +53,7 @@ static const uint8_t *__not_in_flash_func(row)(uint32_t y) {
         out = draw(out, s + 1, WINDOW_COLS - 2, glyphs, pixels[window_style[r]]);
         draw(out, s + WINDOW_COLS - 1, 1, glyphs, pixels[ST_FRAME]);
     }
-    return lines[y & 3];
+    return terminal_lines[y & 3];
 }
 
 /* ---- the window (code page 437) ---- */

@@ -6,6 +6,7 @@
  * SysTick asks for it when a time has come. There are two places where a thread gives way:
  *   - in translated code, anywhere (xlat_can_stop);
  *   - in a native function, only where it waits by calling block(), and when it is done (xlat_yield).
+ * A wait may be for messages too (message.c): ce_thread_wake() ends it, and so does input.
  * So native code needs no locks against other threads. What calls the program back (xlat_call) must
  * have its data in order when it does, as the program can be stopped there.
  *
@@ -14,7 +15,7 @@
  */
 #include <string.h>
 
-#include "ce.h"
+#include "gwe.h"
 
 typedef uint32_t u32;
 
@@ -45,6 +46,7 @@ typedef struct ce_thread {
     bool timed;
     u32 wake;                                   /* the time, if `timed` */
     u32 result;                                 /* of the wait */
+    bool messages;                              /* it waits for them too: the result is n_wait */
     u32 n_wait;
     uint16_t wait[MAX_WAIT];                    /* objects */
     void *section;                              /* WAITING_CS */
@@ -97,7 +99,7 @@ static void want(void) { xlat_yield = block; }
 
 static void ready(ce_thread_t *t) {
     t->state = READY;
-    t->timed = false;
+    t->timed = t->messages = false;
     t->n_wait = 0;
     t->order = ++order;
     t->left = t->quantum;
@@ -123,9 +125,12 @@ static uint64_t __attribute__((used)) next_thread(const u32 *frame, u32 exc_retu
     at_once = false;
     xlat_yield = NULL;
 
+    bool input = ce_input_waits;
+    ce_input_waits = false;
     for (u32 i = 0; i < n_threads; i++) {
         ce_thread_t *t = threads[i];
-        if (t->timed && (int32_t)(now - t->wake) >= 0) { t->result = WAIT_TIMEOUT; ready(t); }
+        if (input && t->messages) { t->result = t->n_wait; ready(t); }          /* whose it is they find out */
+        else if (t->timed && (int32_t)(now - t->wake) >= 0) { t->result = WAIT_TIMEOUT; ready(t); }
     }
     if (me->quantum && me->state == READY) {
         if (used >= me->left) { me->left = me->quantum; me->order = ++order; }
@@ -177,7 +182,7 @@ void __attribute__((naked)) ce_isr_pendsv(void) {
 }
 
 void ce_isr_systick(void) {
-    if (xlat_yield || (timed && (int32_t)(plat_ticks() - next_time) >= 0)) {
+    if (xlat_yield || ce_input_waits || (timed && (int32_t)(plat_ticks() - next_time) >= 0)) {
         want();
         ICSR = PENDSVSET;
     }
@@ -298,10 +303,9 @@ static void wait_until(state_t state, u32 ms) {
     block();
 }
 
-u32 ce_WaitForMultipleObjects(u32 n, u32 handles, u32 all, u32 ms) {
+static u32 wait_for(u32 n, const u32 *h, u32 ms, bool messages) {
     ce_thread_t *t = ce_current;
-    const u32 *h = G(const u32, handles);
-    if (!n || n > MAX_WAIT || all) { ce_last_error = ERROR_INVALID_PARAMETER; return WAIT_FAILED; }     /* CE cannot wait for all */
+    if (n > MAX_WAIT) { ce_last_error = ERROR_INVALID_PARAMETER; return WAIT_FAILED; }
     for (u32 i = 0; i < n; i++) {
         object_t *o = object(h[i], FREE);
         if (!o) return WAIT_FAILED;
@@ -311,12 +315,17 @@ u32 ce_WaitForMultipleObjects(u32 n, u32 handles, u32 all, u32 ms) {
     if (!ms) return WAIT_TIMEOUT;
     for (u32 i = 0; i < n; i++) if (objects[t->wait[i]].type == MUTEX) lift(objects[t->wait[i]].thread);
     t->n_wait = n;
+    t->messages = messages;
     wait_until(WAITING, ms);
     return t->result;
 }
+u32 ce_WaitForMultipleObjects(u32 n, u32 handles, u32 all, u32 ms) {
+    if (!n || all) { ce_last_error = ERROR_INVALID_PARAMETER; return WAIT_FAILED; }     /* CE cannot wait for all */
+    return wait_for(n, G(const u32, handles), ms, false);
+}
+u32 ce_wait_or_message(u32 n, u32 handles, u32 ms) { return wait_for(n, G(const u32, handles), ms, true); }
 u32 ce_WaitForSingleObject(u32 h, u32 ms) {
-    u32 one = h;                                /* on this stack: not a low address */
-    return ce_WaitForMultipleObjects(1, (u32)(uintptr_t)&one, 0, ms);
+    return wait_for(1, &h, ms, false);
 }
 void ce_Sleep(u32 ms) {
     if (ms) { wait_until(SLEEPING, ms); return; }
@@ -484,11 +493,12 @@ u32 ce_CreateThread(u32 security, u32 size, u32 fn, u32 arg, u32 flags, u32 id) 
 /* t runs no more; if it is the caller, until block() */
 static void end(ce_thread_t *t, u32 code) {
     u32 i = 0;
+    gwe_thread_ends(t->handle);
     while (threads[i] != t) i++;
     n_threads--;
     for (; i < n_threads; i++) threads[i] = threads[i + 1];
     t->state = DEAD;
-    t->timed = false;
+    t->timed = t->messages = false;
     t->section = dead;
     dead = t;
     for (i = 0; i < MAX_OBJECTS; i++) {
@@ -533,6 +543,14 @@ static ce_thread_t *thread(u32 h) {
     object_t *o = object(h, THREAD);
     if (o && !o->thread) ce_last_error = ERROR_INVALID_HANDLE;
     return o ? o->thread : NULL;
+}
+u32 ce_thread_self(void) { return ce_current->handle; }
+ce_thread_data_t *ce_thread_data(u32 h) {
+    for (u32 i = 0; i < n_threads; i++) if (threads[i]->handle == h) return &threads[i]->data;
+    return NULL;
+}
+void ce_thread_wake(u32 h) {
+    for (u32 i = 0; i < n_threads; i++) if (threads[i]->handle == h && threads[i]->messages) { threads[i]->result = threads[i]->n_wait; ready(threads[i]); }
 }
 u32 ce_SuspendThread(u32 h) {
     ce_thread_t *t = thread(h);

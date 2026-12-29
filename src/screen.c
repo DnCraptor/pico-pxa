@@ -1,0 +1,102 @@
+/*
+ * pico-pxa: the picture of a program with windows, instead of the text.
+ * SPDX-License-Identifier: MIT
+ *
+ * The program's screen is 5-6-5 in SRAM: 150 KB, but only while there is a program with windows.
+ * Core 1 makes 4-4-4 of a line at a time (convert(), in the line's interrupt: it and all it reads
+ * in SRAM), murr doubles it. The bits that get lost come back as a pattern of 2x2 output pixels.
+ * The pointer is drawn into the line, never into the program's picture.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "frank/platform.h"
+#include "frank/video.h"
+#include "pico/stdlib.h"
+
+#include "gwe.h"
+#include "screen.h"
+#include "terminal.h"
+
+enum { OUT_W = 640, OUT_H = 480 };
+
+bool screen_portrait;
+static uint16_t *frame;
+static uint32_t width, height;
+
+typedef struct { uint8_t x, y; uint16_t black[16], white[16]; } shape_t;       /* x, y: its tip; bit 15 is left */
+static const shape_t __not_in_flash("pointer") shapes[] = {
+    { 0, 0,                                     /* an arrow */
+      { 0x8000, 0xc000, 0xa000, 0x9000, 0x8800, 0x8400, 0x8200, 0x8100, 0x8080, 0x83c0, 0x9200, 0xa900, 0xc900, 0x0480, 0x0480, 0x0300 },
+      { 0x0000, 0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7c00, 0x7e00, 0x7f00, 0x7c00, 0x6c00, 0x4600, 0x0600, 0x0300, 0x0300, 0x0000 } },
+    { 6, 8,                                     /* an hourglass */
+      { 0xfff8, 0x8008, 0xfff8, 0x4010, 0x4010, 0x4510, 0x22a0, 0x1140, 0x1040, 0x2220, 0x4010, 0x4210, 0x4710, 0xfff8, 0x8008, 0xfff8 },
+      { 0x0000, 0x7ff0, 0x0000, 0x3fe0, 0x3fe0, 0x3ae0, 0x1d40, 0x0e80, 0x0f80, 0x1dc0, 0x3fe0, 0x3de0, 0x38e0, 0x0000, 0x7ff0, 0x0000 } },
+};
+static struct { volatile uint32_t shape; volatile int32_t x, y; } pointer;
+
+static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_t *out) {
+    static const uint32_t __not_in_flash("dither") pattern[2] = { 0x08410000, 0x00200861 };
+    (void)sub;
+    if (row >= OUT_H) return;
+    uint32_t y = row * height / OUT_H, *to = (uint32_t *)terminal_lines[row & 3], add = pattern[row & 1];
+    const uint32_t *from = (const uint32_t *)(frame + y * width);
+    out->px = to;
+    out->w = width;
+    out->fmt = FRANK_PX_RGB444;
+    out->xscale = width == OUT_W / 2 ? 2 : FRANK_XSCALE_3_2;
+    for (uint32_t n = width / 2; n--;) {        /* two pixels: 31 of 31 stays 31 with the pattern's 1 added */
+        uint32_t p = *from++;
+        p = p - (p >> 4 & 0x08610861) + add;
+        *to++ = (p >> 4 & 0x0f000f00) | (p >> 3 & 0x00f000f0) | (p >> 1 & 0x000f000f);
+    }
+    uint32_t shape = pointer.shape;
+    if (!shape) return;
+    const shape_t *s = &shapes[shape - 1];
+    uint32_t r = y - pointer.y + s->y, x = pointer.x - s->x;
+    if (r >= 16) return;
+    uint16_t *line = (uint16_t *)terminal_lines[row & 3];
+    for (uint32_t black = s->black[r], white = s->white[r], i = 0; i < 16; i++, x++, black <<= 1, white <<= 1)
+        if (x < width && (black | white) & 0x8000) line[x] = white & 0x8000 ? 0xfff : 0;
+}
+
+/* ---- the platform of src/ce ---- */
+
+bool screen_on(void) { return frame; }
+void plat_screen_size(int32_t *w, int32_t *h) {
+    *w = screen_portrait ? 240 : 320;
+    *h = screen_portrait ? 320 : 240;
+}
+bool plat_screen(plat_screen_t *s) {
+    plat_screen_size(&s->w, &s->h);
+    s->stride = s->w * 2;
+    uint32_t bytes = s->stride * s->h;
+    if (!(frank_video_formats() >> FRANK_PX_RGB444 & 1)) { printf("no windows on this output (%s)\n", frank_video_backend()); return false; }
+    uint16_t *p = frank_sram_malloc(bytes + PLAT_SCRATCH);
+    if (!p) { printf("no SRAM for the screen: %u KB free\n", (unsigned)(frank_sram_free() >> 10)); return false; }
+    memset(p, 0, bytes);
+    s->pixels = p;
+    s->scratch = (uint32_t *)((uint8_t *)p + bytes);
+    width = s->w;
+    height = s->h;
+    pointer.shape = 0;
+    frame = p;
+    int16_t w = screen_portrait ? OUT_H * 3 / 4 : OUT_W;    /* three pixels for two, or two for one */
+    frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = 1 });
+    frank_video_set_line_callback(convert);
+    return true;
+}
+void plat_screen_end(void) {
+    if (!frame) return;
+    frank_video_set_line_callback(NULL);        /* the text again */
+    frank_video_set_window(&(frank_window_t){ .w = OUT_W, .h = OUT_H, .yscale = 1 });
+    sleep_us(200);                              /* core 1 may still be at a line */
+    free(frame);
+    frame = NULL;
+}
+void plat_cursor(uint32_t shape, int32_t x, int32_t y) {
+    pointer.x = x;
+    pointer.y = y;
+    pointer.shape = shape;
+}
