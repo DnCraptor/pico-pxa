@@ -26,6 +26,6 @@ void __attribute__((noreturn)) quit(uint32_t code);
 uint32_t ticks(void);               /* 20 MHz */
 void stats(void);
 void host_init(void);               /* the MPU and the timer: once the program is loaded */
-const char *host_argument(void);    /* the last word of the command line */
+const char *host_argument(const char **rest);       /* the program; *rest: what follows, or NULL */
 
 #endif

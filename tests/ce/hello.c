@@ -27,7 +27,7 @@ void qsort(void *, unsigned, unsigned, int (*)(const void *, const void *));
 DWORD GetModuleFileNameW(HANDLE, WCHAR *, DWORD);
 DWORD TlsCall(DWORD, DWORD);
 int TlsSetValue(DWORD, void *);
-void GetSystemInfo(void *);
+int EnableEUDC(int);
 void ExitThread(DWORD) __attribute__((noreturn));
 
 #define KDATA 0xFFFFC800u                               /* PUserKData of kfuncs.h */
@@ -86,7 +86,7 @@ int WinMain(HANDLE instance, HANDLE previous, WCHAR *cmdline, int show) {
     log_line(L"thread %x, its slot holds %x", GetCurrentThreadId(), TlsSlots[slot]);
     log_line(L"case: %d, found at %d", _wcsicmp(L"Привет", L"ПРИВЕТ"), wcschr(names[1], L'v') - names[1]);
 
-    GetSystemInfo(buffer);                              /* not implemented: says so and returns 0 */
+    EnableEUDC(1);                                      /* not implemented: says so and returns 0 */
     deep(10);
     return 1;
 }

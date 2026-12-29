@@ -23,7 +23,7 @@
 #include "terminal.h"
 #include "ui.h"
 
-/* ---- the translator's memory: docs/ARCHITECTURE.md, section 5 ---- */
+/* ---- the translator's memory: docs/ARCHITECTURE.md, section 6 ---- */
 
 #define ARENA_BYTES (128 * 1024)
 static uint8_t arena[ARENA_BYTES] __attribute__((aligned(8)));
@@ -53,6 +53,8 @@ void plat_free(void *p) {
 uint32_t plat_size(const void *p) { return ((const block_t *)p - 1)->bytes; }
 void plat_debug(const char *s) { fputs(s, stdout); }
 uint32_t plat_ticks(void) { return to_ms_since_boot(get_absolute_time()); }
+uint32_t plat_memory(uint32_t *left) { *left = frank_psram_free(); return frank_psram_size(); }
+DWORD get_fattime(void) { return ce_fat_time(); }       /* instead of murr's: a fixed one */
 uint32_t plat_tick_clocks(void) { return clock_get_hz(clk_sys) / 1000; }
 
 /* ---- memory protection: what no region covers is the program's low window ---- */
@@ -161,6 +163,18 @@ static bool have_card(void) {
 }
 static void cmd_ls(const char *path) { if (have_card()) list(*path ? path : ".", false); }
 
+/* What a program has written: its log, settings, the registry */
+static void cmd_type(const char *path) {
+    FIL f;
+    char line[160];
+    if (!have_card()) return;
+    FRESULT r = f_open(&f, path, FA_READ);
+    if (r != FR_OK) { printf("%s: cannot open (%d)\n", path, r); return; }
+    while (f_gets(line, sizeof line, &f)) { printf("%s", line); frank_watchdog_feed(); }
+    printf("\n");
+    f_close(&f);
+}
+
 static void cmd_run(const char *line) {
     char path[128];                             /* maybe in quotes; without a folder: in /PXA */
     WCHAR wpath[sizeof path], args[128];
@@ -173,8 +187,8 @@ static void cmd_run(const char *line) {
     memcpy(path, card_folder, dir);
     memcpy(path + dir, line, n);
     path[dir + n] = 0;
-    for (i = 0; path[i]; i++) wpath[i] = path[i] == '/' ? '\\' : (uint8_t)path[i];
-    wpath[i] = 0;
+    ce_files_init(card_folder);
+    ce_name_of(wpath, count_of(wpath), path);
     line += n + (quoted && line[n]);
     line += strspn(line, " ");
     for (i = 0; line[i] && i < count_of(args) - 1; i++) args[i] = (uint8_t)line[i];
@@ -229,10 +243,12 @@ int main(void) {
     frank_init("pico-pxa", PXA_VERSION);
     frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, from /PXA if no folder is given");
     frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card; /PXA without one");
+    frank_console_add("type", cmd_type, "PATH: shows a text file");
     if (!card_mount()) printf("no SD card\n");
     ui_settings_load();
     terminal_start();
 
+    ce_clock_set(__DATE__, __TIME__);
     xlat_init(arena, sizeof arena);
     xlat_set_native(XIP_BASE, XIP_BASE + PICO_FLASH_SIZE_BYTES);
     exception_set_exclusive_handler(MEMMANAGE_EXCEPTION, isr_low_window);

@@ -23,7 +23,8 @@ static const struct { uint16_t ordinal; void (*fn)(void); const char *name; } ex
 #define N_EXPORTS (sizeof exports / sizeof *exports)
 
 /* Implemented, but the ordinal is not known: found by name only */
-#define NAMES(X) X(strtol) X(strtoul) X(atoi) X(abs) X(_vsnwprintf) X(vswprintf) \
+#define NAMES(X) X(strtoul) X(atoi) X(atol) X(abs) X(vswprintf) X(strspn) X(wcsspn) X(wcscspn) X(wcstoul) \
+    X(_ltoa) X(_ultoa) X(_ultow) X(_wcslwr) X(_wcsupr) X(setvbuf) X(GetStoreInformation) X(RegFlushKey) \
     X(OpenEventW) X(TryEnterCriticalSection) X(CeSetThreadPriority) X(CeGetThreadPriority) \
     X(CeSetThreadQuantum) X(CeGetThreadQuantum) X(InterlockedIncrement) X(InterlockedDecrement) \
     X(InterlockedExchange) X(InterlockedExchangeAdd) X(InterlockedTestExchange)

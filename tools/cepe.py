@@ -4,7 +4,8 @@
     tools/cepe.py -o hello.exe hello.c              linked at 0x00010000, no relocations (usual on CE)
     tools/cepe.py -o hello.exe --reloc hello.c      with relocations: it can be loaded anywhere
 
-Whatever the sources leave undefined is imported from COREDLL.dll by ordinal (coredll_ord.h).
+Whatever the sources leave undefined is imported from COREDLL.dll by ordinal (coredll_ord.h),
+or by name if its ordinal is not known.
 apcs-gnu is the calling convention nearest to Microsoft's: 64-bit arguments start at any register.
 For tests: a program for a real device wants a real tool chain.
 SPDX-License-Identifier: MIT
@@ -87,15 +88,13 @@ def main():
         run(CC + 'gcc', '-marm', '-march=armv5te', '-mfloat-abi=soft', '-mabi=apcs-gnu', '-O2', '-Wall', '-fshort-wchar', '-ffreestanding',
             '-fno-asynchronous-unwind-tables', '-nostdlib', '-r', *a.cflags.split(), *a.src, '-lgcc', '-o', t + '/a.o')
         need = sorted(l.split()[-1] for l in run(CC + 'nm', '-u', t + '/a.o').splitlines())
-        bad = [n for n in need if n not in ords and not a.by_name]
-        if bad:
-            sys.exit('not in COREDLL.dll: ' + ' '.join(bad))
+        named = {n for n in need if a.by_name or n not in ords}
         with open(t + '/i.S', 'w') as f:                # thunks as Microsoft's linker makes them
             for n in need:
                 f.write(f' .section .text.thunk,"ax"\n .arm\n .global {n}\n .type {n},%function\n{n}: ldr ip,1f\n ldr pc,[ip]\n1: .word __imp_{n}\n')
                 f.write(f' .section .iat,"aw"\n .global __imp_{n}\n__imp_{n}: .word 0\n')
             f.write(' .section .iat,"aw"\n .global __iat_end\n__iat_end: .word 0\n')
-        size = 40 + (len(need) + 1) * 4 + 16 + (sum(len(n) + 4 for n in need) if a.by_name else 0)
+        size = 40 + (len(need) + 1) * 4 + 16 + sum(len(n) + 4 for n in named)
         open(t + '/ld', 'w').write(LD % dict(entry=a.entry, base=BASE, import_bytes=size))
         run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=gnu', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
         e = Elf(t + '/a.elf')
@@ -109,7 +108,7 @@ def main():
     b[strings:strings + 12] = b'COREDLL.dll\0'
     at = strings + 16
     for i, n in enumerate(need):
-        if a.by_name:
+        if n in named:
             v = imp + at - BASE
             b[at + 2:at + 2 + len(n)] = n.encode()
             at += (len(n) + 4) & ~1

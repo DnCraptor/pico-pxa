@@ -3,7 +3,7 @@
 #   tests/run.sh [SEEDS]     random instruction tests with that many seeds (default 20)
 #   ARENA_KB=24 tests/run.sh           a small arena: many flushes
 #   DEFS=-DTRAP_HIST tests/run.sh      also says which instructions are interpreted, and how often
-#   tests/run.sh exe FILE              runs a CE program (ARM), whatever it needs
+#   tests/run.sh exe FILE [ARGUMENTS]  runs a CE program (ARM), whatever it needs. FILE.img, 2 MB, is its card
 #   tests/run.sh sweep FILE            translates all of a program of Microsoft's compiler, runs nothing
 #   tests/run.sh bench                 host instructions run for one guest instruction
 #   tests/run.sh pxa                   builds the programs in ../PXA, for the SD card
@@ -16,7 +16,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -30,13 +30,17 @@ HIGH=-Wl,-Ttext-segment=0x80100000,--build-id=none    # relocated: guest address
 X="../src/xlat/xlat.c ../src/xlat/xlat_interp.c ../src/xlat/xlat_rt.S m33/start.S m33/host.c"
 I="-I../src/xlat -I../src/ce -Im33 -DARENA_KB=${ARENA_KB:-160} ${DEFS:-}"
 build_elf() { $M $I -T m33/link.ld m33/elf.c $X -o "$B/xlat.elf" -lc -lgcc; }
-build_ce() { $M $I $2 -DBLOCK_TEST -T m33/link.ld m33/ce.c $X ../src/ce/*.c -o "$B/$1.elf" -lm -lc -lgcc; }
+FAT=../frank-sdk/drivers/storage/fatfs                  # git submodule update --init
+build_fat() { $M -w -c $FAT/ff.c -o "$B/ff.o"; $M -w -c $FAT/ffunicode.c -o "$B/ffunicode.o"; }
+build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
 
-m33() { # program argument
+m33() { # harness program [arguments, "" for none]
     qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0 \
-        -semihosting-config enable=on,target=native,arg=x,arg="$2" -kernel "$B/$1.elf"; }
+        -semihosting-config enable=on,target=native,arg=x,arg="$2${3+ $3}" -kernel "$B/$1.elf"; }
+[ -f $FAT/ff.c ] || { echo "no FatFs: git submodule update --init"; exit 1; }
+build_fat
 case $MODE in
-exe) build_ce ce; m33 ce "$FILE"; exit;;
+exe) build_ce ce; m33 ce "$FILE" "${@:3}"; exit;;
 sweep) build_ce sweep -DXLAT_SWEEP; m33 sweep "$FILE"; exit;;
 esac
 build_elf & P1=$!
@@ -103,8 +107,15 @@ one_threads() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/threads.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_threads
+one_files() { # name harness [--reloc]: twice with the same card, on which the registry stays
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/files.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" || return 1
+    for i in 1 2; do timeout 60 bash -c "m33 $2 '$B/$1.exe'" || true; done > "$B/$1.out" 2>&1
+    if [ "$(grep -c '^exit code 0' "$B/$1.out")" = 2 ] && grep -q 'this was run 2' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | tail -1)"
+    else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_threads one_files
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+  echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

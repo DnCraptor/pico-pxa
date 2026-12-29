@@ -35,7 +35,7 @@ static bool swi(xlat_regs_t *r, uint32_t w) {
 /* ---- ELF ---- */
 
 int main(void) {
-    const char *name = host_argument();
+    const char *name = host_argument(NULL);
     uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a);
     if (f == ~0u) { sayf("no %s\n", name); quit(2); }
     uint8_t *file = (uint8_t *)0x80800000u;

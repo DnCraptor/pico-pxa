@@ -41,8 +41,18 @@ uint32_t ce_kernel_call(uint32_t guest);
 
 /* The program about to run. cmdline: UTF-16, without the EXE's name, as CE has it */
 void ce_process_init(const ce_module_t *exe, const WCHAR *path, const WCHAR *cmdline);
-/* Runs it on the stack [lo, hi) and returns its exit code. */
+/* Runs it on the stack [lo, hi) and returns its exit code; its files are closed then. */
 uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, const WCHAR *cmdline, uint32_t show);
+
+/* UTF-16 and UTF-8. Both end `to` with a 0 and return the length without it, ~0: it was too long. */
+uint32_t ce_to_utf8(char *to, uint32_t cap, const WCHAR *s);
+uint32_t ce_to_utf16(WCHAR *to, uint32_t cap, const char *s);
+uint32_t ce_wide_length(const WCHAR *s);
+int ce_wide_compare(const WCHAR *a, const WCHAR *b, uint32_t n);        /* up to n characters, small and capital ones are equal */
+/* printf for both character sizes; `args`: the raw words after the format */
+int ce_format(void *to, uint32_t cap, bool to_wide, const void *fmt, bool fmt_wide, const uint32_t *args);
+/* The variable arguments as raw words: a variadic function stores r0-r3 next to the stack's. */
+static inline const uint32_t *ce_raw(va_list ap) { union { va_list v; const uint32_t *p; } u; u.v = ap; return u.p; }
 
 /* ---- thread.c ---- */
 
@@ -64,10 +74,27 @@ void ce_threads_clear_slot(uint32_t slot);
 void ce_isr_pendsv(void);                       /* for the vector table */
 void ce_isr_systick(void);
 
-/* ---- */
+/* A handle for something of another part, which `close` gets with the last CloseHandle or when the
+ * program ends. 0: no more handles. */
+enum { CE_FILE = 16, CE_FIND };
+uint32_t ce_handle_new(uint32_t kind, void *data, void (*close)(void *data));
+void *ce_handle_data(uint32_t handle, uint32_t kind);           /* NULL and the error: it is none */
+void ce_handles_close(void);
 
-/* printf for both character sizes; `args`: the raw words after the format */
-int ce_format(void *to, uint32_t cap, bool to_wide, const void *fmt, bool fmt_wide, const uint32_t *args);
+/* ---- file.c, stdio.c, registry.c: on FatFs ---- */
+
+void ce_files_init(const char *folder);         /* the program's \, with a / at the end: "/PXA/" */
+void ce_name_of(WCHAR *to, uint32_t cap, const char *path);     /* what the program calls FatFs's `path` */
+void ce_stdio_init(void);
+void ce_stdio_end(void);
+void ce_registry_init(void);
+void ce_registry_end(void);
+
+/* ---- time.c ---- */
+
+void ce_clock_set(const char *date, const char *time);  /* "Dec 29 2026", "01:23:45": __DATE__, __TIME__ */
+uint32_t ce_fat_time(void);                     /* now, for FatFs's get_fattime() */
+uint64_t ce_from_fat(uint32_t date_time);       /* a FILETIME */
 
 /* ---- block.c ---- */
 
@@ -79,6 +106,7 @@ void ce_fill(void *to, uint32_t c, uint32_t n);
 void *plat_alloc(uint32_t bytes, uint32_t align);       /* PSRAM; NULL when it is full */
 void plat_free(void *p);
 uint32_t plat_size(const void *p);
+uint32_t plat_memory(uint32_t *left);                   /* how much plat_alloc() has in all, and still */
 void plat_debug(const char *utf8);                      /* the debug port */
 uint32_t plat_ticks(void);                              /* milliseconds */
 uint32_t plat_tick_clocks(void);                        /* the processor's clocks in one */

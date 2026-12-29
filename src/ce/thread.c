@@ -61,6 +61,8 @@ typedef struct {
     u32 max;
     ce_thread_t *thread;                        /* a mutex's owner, a thread itself: NULL when it has ended */
     WCHAR *name;
+    void *data;                                 /* another part's: ce_handle_new() */
+    void (*close)(void *data);
 } object_t;
 
 u32 ce_exe_stack;
@@ -579,7 +581,20 @@ u32 ce_CloseHandle(u32 h) {
     if (o->name) plat_free(o->name);
     o->name = NULL;
     o->type = FREE;
+    if (o->close) o->close(o->data);
     return 1;
+}
+
+u32 ce_handle_new(u32 kind, void *data, void (*close)(void *)) {
+    object_t *o = new_object(kind);
+    if (!o) return 0;
+    o->data = data;
+    o->close = close;
+    return handle_of(o);
+}
+void *ce_handle_data(u32 h, u32 kind) { object_t *o = object(h, kind); return o ? o->data : NULL; }
+void ce_handles_close(void) {
+    for (u32 i = 0; i < MAX_OBJECTS; i++) if (objects[i].type >= CE_FILE) { objects[i].type = FREE; objects[i].close(objects[i].data); }
 }
 
 /* ---- the process ---- */
@@ -628,5 +643,6 @@ u32 ce_threads_run(u32 entry, u32 lo, u32 hi, const u32 args[4]) {
     set_limit(0);
     xlat_yield = NULL;
     xlat_stopped_hook = NULL;
+    ce_data = &main_thread.data;
     return code;
 }

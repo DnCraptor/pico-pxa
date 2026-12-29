@@ -89,12 +89,13 @@ void host_init(void) {
     t0 = ticks();
 }
 
-const char *host_argument(void) {
-    static char cmd[256];
+const char *host_argument(const char **rest) {
+    static char cmd[512];
     uint32_t cl[2] = { (uint32_t)(uintptr_t)cmd, sizeof cmd };
     semihost(0x15, cl);
-    const char *name = cmd;
-    for (const char *p = cmd; *p; p++) if (*p == ' ') name = p + 1;
+    char *name = strchr(cmd, ' ') + 1, *end = strchr(name, ' ');     /* "x NAME ..." */
+    if (end) *end++ = 0;
+    if (rest) *rest = end;
     return name;
 }
 

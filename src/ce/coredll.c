@@ -19,20 +19,23 @@ static struct { u32 *tls; u32 sys[32]; u32 rest[223]; } kdata;
 ce_thread_data_t *ce_data;
 static uint64_t tls_used;
 static ce_module_t exe;
-static WCHAR exe_path[64], command_line[128];
+static WCHAR exe_path[128], command_line[128];
 
 enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122, ERROR_MOD_NOT_FOUND = 126 };
 
-static u32 wlen(const WCHAR *s) { u32 n = 0; while (s[n]) n++; return n; }
+u32 ce_wide_length(const WCHAR *s) { u32 n = 0; while (s[n]) n++; return n; }
+#define wlen ce_wide_length
 static void wcopy(WCHAR *to, const WCHAR *s, u32 cap) { u32 i = 0; while (s && s[i] && i + 1 < cap) { to[i] = s[i]; i++; } to[i] = 0; }
 
 void ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdline) {
     exe = *m;
-    wcopy(exe_path, path, 64);
+    wcopy(exe_path, path, 128);
     wcopy(command_line, cmdline, 128);
     tls_used = 0xf;                             /* the first four are the system's */
     ce_exe_stack = m->stack;
     ce_threads_init(&kdata.sys[2]);             /* SH_CURPROC: in CE 5 an id is the handle */
+    ce_stdio_init();
+    ce_registry_init();
     xlat_kdata = (u32)(uintptr_t)&kdata;
     xlat_kernel_hook = ce_kernel_call;
 }
@@ -45,7 +48,11 @@ void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
 
 u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
     u32 args[4] = { exe.base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
-    return ce_threads_run(exe.entry, lo, hi, args);
+    u32 code = ce_threads_run(exe.entry, lo, hi, args);
+    ce_stdio_end();
+    ce_handles_close();
+    ce_registry_end();
+    return code;
 }
 
 u32 ce_GetLastError(void) { return ce_last_error; }
@@ -139,8 +146,23 @@ u32 ce__isctype(u32 c, u32 mask) {                      /* ctype.h's bits */
     if (c - '0' < 10 || (c | 32) - 'a' < 6) m |= 0x80;
     return m & mask;
 }
-int ce_atoi(u32 s) { return atoi(G(char, s)); }
 int ce_abs(int v) { return v < 0 ? -v : v; }
+
+static int compare(u32 a, u32 b, u32 n) {
+    for (const uint8_t *p = G(uint8_t, a), *q = G(uint8_t, b); n; n--, p++, q++) {
+        int x = (int)ce_tolower(*p), y = (int)ce_tolower(*q);
+        if (x != y || !x) return x - y;
+    }
+    return 0;
+}
+int ce__stricmp(u32 a, u32 b) { return compare(a, b, ~0u); }
+int ce__strnicmp(u32 a, u32 b, u32 n) { return compare(a, b, n); }
+u32 ce__strdup(u32 s) { u32 n = ce_strlen(s) + 1, d = ce_malloc(n); return d ? ce_memcpy(d, s, n) : 0; }
+int ce__memicmp(u32 a, u32 b, u32 n) {
+    const uint8_t *p = G(uint8_t, a), *q = G(uint8_t, b);
+    for (; n; n--, p++, q++) { int d = (int)ce_tolower(*p) - (int)ce_tolower(*q); if (d) return d; }
+    return 0;
+}
 
 static u32 wlower(u32 c) {
     if (c - 'A' < 26 || c - 0xc0 < 23 || c - 0xd8 < 7 || c - 0x410 < 32) return c + 32;
@@ -158,9 +180,17 @@ static int wcompare(const WCHAR *a, const WCHAR *b, u32 n, bool fold) {
     }
     return 0;
 }
+int ce_wide_compare(const WCHAR *a, const WCHAR *b, u32 n) { return wcompare(a, b, n, true); }
 u32 ce_wcslen(u32 s) { return wlen(G(WCHAR, s)); }
 u32 ce_wcscpy(u32 d, u32 s) { WCHAR *p = G(WCHAR, d); const WCHAR *q = G(WCHAR, s); while ((*p++ = *q++)) { } return d; }
 u32 ce_wcscat(u32 d, u32 s) { ce_wcscpy(d + wlen(G(WCHAR, d)) * 2, s); return d; }
+u32 ce_wcsncat(u32 d, u32 s, u32 n) {
+    WCHAR *p = G(WCHAR, d); const WCHAR *q = G(WCHAR, s);
+    for (p += wlen(p); n && *q; n--) *p++ = *q++;
+    *p = 0;
+    return d;
+}
+u32 ce__wcsdup(u32 s) { u32 n = (ce_wcslen(s) + 1) * 2, d = ce_malloc(n); return d ? ce_memcpy(d, s, n) : 0; }
 u32 ce_wcsncpy(u32 d, u32 s, u32 n) {
     WCHAR *p = G(WCHAR, d); const WCHAR *q = G(WCHAR, s);
     for (; n && *q; n--) *p++ = *q++;
@@ -180,27 +210,166 @@ u32 ce_wcsstr(u32 s, u32 t) {
     for (;; p++, s += 2) { if (!wcompare(p, q, n, false)) return s; if (!*p) return 0; }
 }
 u32 ce_CharLowerW(u32 s) { if (!(s >> 16)) return wlower(s); for (WCHAR *p = G(WCHAR, s); *p; p++) *p = (WCHAR)wlower(*p); return s; }
+u32 ce__wcslwr(u32 s) { return ce_CharLowerW(s); }
 u32 ce_CharUpperW(u32 s) { if (!(s >> 16)) return wupper(s); for (WCHAR *p = G(WCHAR, s); *p; p++) *p = (WCHAR)wupper(*p); return s; }
 
-/* Only Latin-1 one to one yet: the code page tables come with the fonts (WINN has them). */
+u32 ce__wcsupr(u32 s) { return ce_CharUpperW(s); }
+
+/* UTF-8 at s, n bytes: how many UTF-16 units it is; the first `cap` of them are stored. A byte that is
+ * no UTF-8 is taken as Latin-1. */
+static u32 widen(WCHAR *to, u32 cap, const uint8_t *s, u32 n) {
+    u32 k = 0;
+    for (u32 i = 0; i < n;) {
+        u32 c = s[i++], more = c >= 0xf0 && c < 0xf5 ? 3 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xc2 && c < 0xe0 ? 1 : 0, v = c & (0x3f >> more), j = 0;
+        for (; j < more && i + j < n && s[i + j] >> 6 == 2; j++) v = v << 6 | (s[i + j] & 63);
+        if (more && j == more) { i += more; c = v; }
+        if (c >> 16) { if (k < cap) to[k] = (WCHAR)(0xd7c0 + (c >> 10)); k++; c = 0xdc00 | (c & 0x3ff); }
+        if (k < cap) to[k] = (WCHAR)c;
+        k++;
+    }
+    return k;
+}
+static u32 narrow(uint8_t *to, u32 cap, const WCHAR *s, u32 n) {
+    u32 k = 0;
+    for (u32 i = 0; i < n; i++) {
+        u32 c = s[i], bytes;
+        if (c >> 10 == 0x36 && i + 1 < n && s[i + 1] >> 10 == 0x37) c = 0x10000 + ((c & 0x3ff) << 10) + (s[++i] & 0x3ff);
+        bytes = c < 0x80 ? 1 : c < 0x800 ? 2 : c >> 16 ? 4 : 3;
+        if (k + bytes <= cap) {
+            if (bytes == 1) to[k] = (uint8_t)c;
+            else for (u32 j = 0; j < bytes; j++) to[k + j] = (uint8_t)(j ? 0x80 | (c >> 6 * (bytes - 1 - j) & 63) : (0xf00 >> bytes & 0xff) | c >> 6 * (bytes - 1));
+        }
+        k += bytes;
+    }
+    return k;
+}
+u32 ce_to_utf8(char *to, u32 cap, const WCHAR *s) {
+    u32 n = narrow((uint8_t *)to, cap - 1, s, wlen(s));
+    to[n < cap ? n : 0] = 0;
+    return n < cap ? n : ~0u;
+}
+u32 ce_to_utf16(WCHAR *to, u32 cap, const char *s) {
+    u32 n = widen(to, cap - 1, (const uint8_t *)s, strlen(s));
+    to[n < cap ? n : cap - 1] = 0;
+    return n < cap ? n : ~0u;
+}
+
+/* UTF-8, else Latin-1: the other code pages' tables come with the fonts (WINN has them). */
+enum { CP_UTF8 = 65001 };
+static u32 converted(u32 n, u32 cap) { if (!cap || n <= cap) return n; ce_last_error = ERROR_INSUFFICIENT_BUFFER; return 0; }
 u32 ce_MultiByteToWideChar(u32 cp, u32 flags, u32 s, int n, u32 to, int cap) {
-    (void)cp; (void)flags;
     const uint8_t *p = G(uint8_t, s);
-    if (n < 0) n = (int)strlen((const char *)p) + 1;
-    if (!cap) return (u32)n;
     WCHAR *q = G(WCHAR, to);
-    for (int i = 0; i < n; i++) { if (i >= cap) { ce_last_error = ERROR_INSUFFICIENT_BUFFER; return 0; } q[i] = p[i]; }
-    return (u32)n;
+    (void)flags;
+    if (n < 0) n = (int)strlen((const char *)p) + 1;
+    if (cp == CP_UTF8) return converted(widen(q, (u32)cap, p, (u32)n), (u32)cap);
+    for (int i = 0; i < n && i < cap; i++) q[i] = p[i];
+    return converted((u32)n, (u32)cap);
 }
 u32 ce_WideCharToMultiByte(u32 cp, u32 flags, u32 s, int n, u32 to, int cap, u32 def, u32 used) {
-    (void)cp; (void)flags; (void)def; (void)used;
     const WCHAR *p = G(WCHAR, s);
-    if (n < 0) n = (int)wlen(p) + 1;
-    if (!cap) return (u32)n;
     uint8_t *q = G(uint8_t, to);
-    for (int i = 0; i < n; i++) { if (i >= cap) { ce_last_error = ERROR_INSUFFICIENT_BUFFER; return 0; } q[i] = p[i] < 256 ? (uint8_t)p[i] : '?'; }
-    return (u32)n;
+    (void)flags; (void)def;
+    if (n < 0) n = (int)wlen(p) + 1;
+    if (cp == CP_UTF8) return converted(narrow(q, (u32)cap, p, (u32)n), (u32)cap);
+    if (used) *G(u32, used) = 0;
+    for (int i = 0; i < n && i < cap; i++) { q[i] = p[i] < 256 ? (uint8_t)p[i] : '?'; if (used && p[i] > 255) *G(u32, used) = 1; }
+    return converted((u32)n, (u32)cap);
 }
+u32 ce_mbstowcs(u32 to, u32 s, u32 n) {
+    const uint8_t *p = G(uint8_t, s);
+    u32 i = 0;
+    for (; (!to || i < n) && p[i]; i++) if (to) G(WCHAR, to)[i] = p[i];
+    if (to && i < n) G(WCHAR, to)[i] = 0;
+    return i;
+}
+u32 ce_wcstombs(u32 to, u32 s, u32 n) {
+    const WCHAR *p = G(WCHAR, s);
+    u32 i = 0;
+    for (; (!to || i < n) && p[i]; i++) if (to) G(uint8_t, to)[i] = p[i] < 256 ? (uint8_t)p[i] : '?';
+    if (to && i < n) G(uint8_t, to)[i] = 0;
+    return i;
+}
+
+/* ---- words and numbers, for both character sizes ---- */
+
+static u32 char_at(u32 s, u32 i, bool wide) { return wide ? G(WCHAR, s)[i] : G(uint8_t, s)[i]; }
+/* How many characters at s are (or are not) among those of `set` */
+static u32 span(u32 s, u32 set, bool among, bool wide) {
+    u32 n = 0;
+    for (u32 c; (c = char_at(s, n, wide)); n++) {
+        u32 i = 0, k;
+        while ((k = char_at(set, i, wide)) && k != c) i++;
+        if ((k != 0) != among) break;
+    }
+    return n;
+}
+u32 ce_strspn(u32 s, u32 set) { return span(s, set, true, false); }
+u32 ce_strcspn(u32 s, u32 set) { return span(s, set, false, false); }
+u32 ce_wcsspn(u32 s, u32 set) { return span(s, set, true, true); }
+u32 ce_wcscspn(u32 s, u32 set) { return span(s, set, false, true); }
+u32 ce_strpbrk(u32 s, u32 set) { s += span(s, set, false, false); return char_at(s, 0, false) ? s : 0; }
+u32 ce_wcspbrk(u32 s, u32 set) { s += span(s, set, false, true) * 2; return char_at(s, 0, true) ? s : 0; }
+static u32 token(u32 s, u32 set, u32 *rest, bool wide) {
+    if (!s) s = *rest;
+    if (!s) return 0;
+    s += span(s, set, true, wide) << wide;
+    if (!char_at(s, 0, wide)) { *rest = 0; return 0; }
+    u32 end = s + (span(s, set, false, wide) << wide);
+    *rest = 0;
+    if (char_at(end, 0, wide)) {
+        if (wide) *G(WCHAR, end) = 0; else *G(char, end) = 0;
+        *rest = end + 1 + wide;
+    }
+    return s;
+}
+u32 ce_strtok(u32 s, u32 set) { static u32 rest; return token(s, set, &rest, false); }
+u32 ce_wcstok(u32 s, u32 set) { static u32 rest; return token(s, set, &rest, true); }
+
+static u32 number(u32 s, u32 end, u32 base, bool sign, bool wide) {
+    u32 i = 0, c, digits = 0;
+    uint64_t v = 0;
+    while ((c = char_at(s, i, wide)) == ' ' || (c >= 9 && c <= 13)) i++;
+    bool minus = c == '-';
+    if (c == '-' || c == '+') i++;
+    if ((!base || base == 16) && char_at(s, i, wide) == '0' && (char_at(s, i + 1, wide) | 32) == 'x') { i += 2; base = 16; }
+    if (!base) base = char_at(s, i, wide) == '0' ? 8 : 10;
+    for (;; i++, digits++) {
+        c = char_at(s, i, wide);
+        c = c - '0' < 10 ? c - '0' : (c | 32) - 'a' < 26 ? (c | 32) - 'a' + 10 : 99;
+        if (c >= base) break;
+        if (v >> 32 == 0) v = v * base + c;
+    }
+    if (end) *G(u32, end) = digits ? s + (i << wide) : s;
+    if (sign && v > 0x7fffffffu + minus) return 0x7fffffffu + minus;
+    if (v >> 32) return ~0u;
+    return minus ? -(u32)v : (u32)v;
+}
+u32 ce_strtol(u32 s, u32 end, u32 base) { return number(s, end, base, true, false); }
+u32 ce_strtoul(u32 s, u32 end, u32 base) { return number(s, end, base, false, false); }
+u32 ce_wcstol(u32 s, u32 end, u32 base) { return number(s, end, base, true, true); }
+u32 ce_wcstoul(u32 s, u32 end, u32 base) { return number(s, end, base, false, true); }
+u32 ce_atoi(u32 s) { return number(s, 0, 10, true, false); }
+u32 ce_atol(u32 s) { return number(s, 0, 10, true, false); }
+u32 ce__wtol(u32 s) { return number(s, 0, 10, true, true); }
+static u32 digits(u32 v, u32 to, u32 base, bool sign, bool wide) {
+    char b[33];
+    u32 n = 0, k = 0;
+    bool minus = sign && base == 10 && (int)v < 0;
+    if (base - 2 > 34) base = 10;
+    if (minus) v = -v;
+    do b[n++] = "0123456789abcdefghijklmnopqrstuvwxyz"[v % base]; while (v /= base);
+    if (minus) b[n++] = '-';
+    while (n) { char c = b[--n]; if (wide) G(WCHAR, to)[k++] = (WCHAR)c; else G(char, to)[k++] = c; }
+    if (wide) G(WCHAR, to)[k] = 0; else G(char, to)[k] = 0;
+    return to;
+}
+u32 ce__itoa(u32 v, u32 to, u32 base) { return digits(v, to, base, true, false); }
+u32 ce__itow(u32 v, u32 to, u32 base) { return digits(v, to, base, true, true); }
+u32 ce__ltoa(u32 v, u32 to, u32 base) { return digits(v, to, base, true, false); }
+u32 ce__ltow(u32 v, u32 to, u32 base) { return digits(v, to, base, true, true); }
+u32 ce__ultoa(u32 v, u32 to, u32 base) { return digits(v, to, base, false, false); }
+u32 ce__ultow(u32 v, u32 to, u32 base) { return digits(v, to, base, false, true); }
 
 /* ---- printf ---- */
 
@@ -319,20 +488,15 @@ end:
 #undef FMT
 }
 
-/* The variable arguments as raw words: a variadic function stores r0-r3 next to the stack's. */
-static inline const u32 *raw(va_list ap) { union { va_list v; const u32 *p; } u; u.v = ap; return u.p; }
-
 static void debug_wide(const WCHAR *s) {
     char b[128];
-    u32 n = 0;
-    for (; *s; s++) {
-        if (n > sizeof b - 4) { b[n] = 0; plat_debug(b); n = 0; }
-        if (*s < 0x80) b[n++] = (char)*s;
-        else if (*s < 0x800) { b[n++] = (char)(0xc0 | *s >> 6); b[n++] = (char)(0x80 | (*s & 63)); }
-        else { b[n++] = (char)(0xe0 | *s >> 12); b[n++] = (char)(0x80 | (*s >> 6 & 63)); b[n++] = (char)(0x80 | (*s & 63)); }
+    WCHAR part[41];
+    for (u32 n; *s; s += n) {
+        for (n = 0; n < 40 && s[n]; n++) part[n] = s[n];
+        part[n] = 0;
+        ce_to_utf8(b, sizeof b, part);
+        plat_debug(b);
     }
-    b[n] = 0;
-    plat_debug(b);
 }
 
 void ce_OutputDebugStringW(u32 s) { debug_wide(G(WCHAR, s)); }
@@ -340,14 +504,14 @@ void ce_NKDbgPrintfW(u32 fmt, ...) {
     WCHAR b[256];
     va_list ap;
     va_start(ap, fmt);
-    ce_format(b, 256, true, G(WCHAR, fmt), true, raw(ap));
+    ce_format(b, 256, true, G(WCHAR, fmt), true, ce_raw(ap));
     va_end(ap);
     debug_wide(b);
 }
 int ce_wsprintfW(u32 to, u32 fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int n = ce_format(G(WCHAR, to), 1024, true, G(WCHAR, fmt), true, raw(ap));
+    int n = ce_format(G(WCHAR, to), 1024, true, G(WCHAR, fmt), true, ce_raw(ap));
     va_end(ap);
     return n;
 }
@@ -355,21 +519,26 @@ int ce_wvsprintfW(u32 to, u32 fmt, u32 args) { return ce_format(G(WCHAR, to), 10
 int ce_swprintf(u32 to, u32 fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int n = ce_format(G(WCHAR, to), 0x7fffffff, true, G(WCHAR, fmt), true, raw(ap));
+    int n = ce_format(G(WCHAR, to), 0x7fffffff, true, G(WCHAR, fmt), true, ce_raw(ap));
     va_end(ap);
     return n;
 }
 int ce__snwprintf(u32 to, u32 cap, u32 fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int n = ce_format(G(WCHAR, to), cap, true, G(WCHAR, fmt), true, raw(ap));
+    int n = ce_format(G(WCHAR, to), cap, true, G(WCHAR, fmt), true, ce_raw(ap));
     va_end(ap);
     return n < (int)cap ? n : -1;
 }
+int ce__vsnwprintf(u32 to, u32 cap, u32 fmt, u32 args) {
+    int n = ce_format(G(WCHAR, to), cap, true, G(WCHAR, fmt), true, G(u32, args));
+    return n < (int)cap ? n : -1;
+}
+int ce_vswprintf(u32 to, u32 fmt, u32 args) { return ce__vsnwprintf(to, 0x7fffffff, fmt, args); }
 int ce_sprintf(u32 to, u32 fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int n = ce_format(G(char, to), 0x7fffffff, false, G(char, fmt), false, raw(ap));
+    int n = ce_format(G(char, to), 0x7fffffff, false, G(char, fmt), false, ce_raw(ap));
     va_end(ap);
     return n;
 }
@@ -385,6 +554,37 @@ u32 ce_MessageBoxW(u32 owner, u32 s, u32 title, u32 type) {     /* until there a
 /* ---- time, numbers ---- */
 
 u32 ce_GetTickCount(void) { return plat_ticks(); }
+
+/* ---- the system ---- */
+
+u32 ce_GetVersionExW(u32 to) {
+    u32 *p = G(u32, to);
+    p[1] = 5; p[2] = 0; p[3] = 1400;            /* CE 5.0's release */
+    p[4] = 3;                                   /* VER_PLATFORM_WIN32_CE */
+    memset(p + 5, 0, 256);
+    return 1;
+}
+void ce_GetSystemInfo(u32 to) {
+    static const u32 pxa255[9] = { 5, 4096, 0x10000, 0x7fffffff, 1, 1, 2577, 65536, 0x2d064 };  /* ARM; PROCESSOR_STRONGARM; level 4 | the revision */
+    memcpy(G(void, to), pxa255, sizeof pxa255);
+}
+void ce_GlobalMemoryStatus(u32 to) {
+    u32 *p = G(u32, to), left, all = plat_memory(&left);
+    p[0] = 32;
+    p[1] = 100 - left / 1024 * 100 / (all / 1024 + 1);
+    p[2] = all; p[3] = left;
+    p[4] = p[5] = 0;                            /* no page file */
+    p[6] = all; p[7] = left;
+}
+static u32 noise(void) {
+    static u32 x = 0x2545f491;
+    x ^= plat_ticks();
+    if (!x) x = 1;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x;
+}
+u32 ce_Random(void) { return noise(); }
+uint64_t ce_CeGetRandomSeed(void) { u32 lo = noise(); return lo | (uint64_t)noise() << 32; }
 
 /* The C library's own qsort would need our callback to know the guest's: a heap sort, no recursion */
 void ce_qsort(u32 base, u32 n, u32 size, u32 cmp) {
