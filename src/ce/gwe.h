@@ -182,6 +182,7 @@ void messages_init(void);
 void messages_end(void);
 extern volatile point_t gwe_mouse;              /* on the screen; an interrupt moves it */
 void gwe_cursor(uint32_t shape);                /* 0: none */
+void gwe_painter(uint32_t h);                   /* the window that draws on the screen itself; 0: none does */
 bool gwe_key_down(uint32_t vk);                 /* when the last message was taken */
 static inline uint32_t two_words(int32_t lo, int32_t hi) { return (uint32_t)(uint16_t)lo | (uint32_t)hi << 16; }
 

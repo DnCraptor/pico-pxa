@@ -346,6 +346,20 @@ static void gapi(void) {
     s[p.y / 2 * 7 + 9] = 0xf81f;
     end();
     line(L"a pixel with GAPI", p.w == (DWORD)GetSystemMetrics(0) && p.h == (DWORD)GetSystemMetrics(1) && p.x == 2 && p.bpp == 16 && p.format & 0x80 && near_to(at(9, 7), RGB(255, 0, 255)));
+    /* The pointer's shapes are for run.sh: such a game has its own arrow, a window over it has not */
+    SetCursorPos(50, 50);
+    pump();
+    NKDbgPrintfW(L"over GAPI\r\n");
+    SetCursorPos(52, 50);
+    pump();
+    HWND o = make(WS_POPUP | WS_VISIBLE, 100, 100, 50, 50, 0);
+    SetCursorPos(120, 120);
+    pump();
+    NKDbgPrintfW(L"over a window\r\n");
+    SetCursorPos(50, 50);
+    pump();
+    NKDbgPrintfW(L"over GAPI\r\n");
+    DestroyWindow(o);
     close();
     DestroyWindow(h);
 }

@@ -117,7 +117,7 @@ one_threads() { # name harness [--reloc]
 }
 one_window() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/window.c && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
-    if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+    if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep '^\[pointer\]\|^over' "$B/$1.out" | tr -d '\r' | paste -sd,)" = '[pointer] 1,[pointer] 0,over GAPI,[pointer] 1,over a window,[pointer] 0,over GAPI,[pointer] 1' ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
 one_wave() { # name harness [--reloc]: what it says itself, and what was heard
     rm -f "$B/$1.exe.wav"; touch "$B/$1.exe.wav"

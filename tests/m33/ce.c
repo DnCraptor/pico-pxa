@@ -116,7 +116,7 @@ bool plat_screen(plat_screen_t *s) {
 }
 void plat_screen_end(void) { screen = false; }
 void plat_screen_size(int32_t *w, int32_t *h) { *w = SCREEN_W; *h = SCREEN_H; }
-void plat_cursor(uint32_t shape, int32_t x, int32_t y) { cursor[0] = shape; cursor[1] = (uint32_t)x; cursor[2] = (uint32_t)y; }
+void plat_cursor(uint32_t shape, int32_t x, int32_t y) { if (shape != cursor[0]) sayf("[pointer] %u\n", shape); cursor[0] = shape; cursor[1] = (uint32_t)x; cursor[2] = (uint32_t)y; }
 const uint32_t plat_input_wait = 5;
 
 static char script[8192], *line = script;       /* FILE.input */

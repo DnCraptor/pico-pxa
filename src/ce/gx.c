@@ -12,7 +12,13 @@ typedef uint32_t u32;
 
 enum { FORMAT_565 = 0x80 };                     /* kfDirect565 */
 
-static u32 gx_open(u32 h, u32 flags) { (void)h; (void)flags; return gwe_start(); }
+static u32 gx_open(u32 h, u32 flags) {
+    (void)flags;
+    if (!gwe_start()) return 0;
+    gwe_painter(h);
+    return 1;
+}
+static u32 gx_close(void) { gwe_painter(0); return 1; }
 static u32 gx_yes(void) { return 1; }
 static u32 gx_no(void) { return 0; }
 static u32 gx_begin(void) { return gwe_start() ? (u32)(uintptr_t)gdi_screen.bits : 0; }
@@ -35,7 +41,7 @@ static u32 gx_keys(u32 to, u32 options) {       /* the arrows, then A, B, C, Sta
 
 static const struct { const char *name; void (*fn)(void); } exports[] = {
 #define X(name, fn) { name, (void (*)(void))(fn) }
-    X("?GXOpenDisplay@@YAHPAUHWND__@@K@Z", gx_open), X("?GXCloseDisplay@@YAHXZ", gx_yes),
+    X("?GXOpenDisplay@@YAHPAUHWND__@@K@Z", gx_open), X("?GXCloseDisplay@@YAHXZ", gx_close),
     X("?GXBeginDraw@@YAPAXXZ", gx_begin), X("?GXEndDraw@@YAHXZ", gx_yes),
     X("?GXOpenInput@@YAHXZ", gx_yes), X("?GXCloseInput@@YAHXZ", gx_yes),
     X("?GXGetDisplayProperties@@YA?AUGXDisplayProperties@@XZ", gx_properties), X("?GXGetDefaultKeys@@YA?AUGXKeyList@@H@Z", gx_keys),

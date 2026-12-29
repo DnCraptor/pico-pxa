@@ -31,8 +31,8 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.60.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.60 to v0.61 for a small
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.61.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.61 to v0.62 for a small
 one, to v0.70 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
@@ -46,7 +46,7 @@ The keys, as in murm386; they work while a program runs too, and it stands still
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back |
-| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the mice (`\PXA\config.ini`) |
+| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice (`\PXA\config.ini`) |
 | Win+F12 | devices: the card, the USB disk, a program to run (or the end of the one that runs), a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 
@@ -55,6 +55,9 @@ Without a mouse, switch on one of these in Win+F11, as in murm386. **NumPad Mous
 cross moves it, B is the left button, A the right one. A short press is one pixel, a held key speeds up. **Mouse speed** is for every mouse.
 What a pad does not do as a mouse are keys for the program: the cross is the arrows, A Enter, B space, Select Tab, Start Escape,
 SNES's X, Y, L and R a Pocket PC's four buttons.
+
+Games that draw through GAPI (ScummVM, for one) have a pointer of their own, as a Pocket PC shows none, so the system's arrow is
+hidden over them. For a game that was made for the stylus alone, set **Arrow over GAPI games** to Shown in Win+F11; that works at once.
 
 The code of a large program (from 1 MB) is kept in the free part of the flash, so that the PSRAM is left for its data. That
 takes about 20 seconds when the program is started for the first time, or after another one has been there. The end of the

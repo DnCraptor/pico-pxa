@@ -103,6 +103,24 @@ static u32 buttons;
 static rect_t cage;                             /* ClipCursor's */
 static u32 cursor;
 static int32_t shown;                           /* ShowCursor's count; 0: it is seen */
+/* A Pocket PC has no mouse and shows no arrow, whatever SetCursor is told: a game that draws on the
+ * screen itself (GAPI) and wants a pointer has drawn one. So there is no arrow over such a window. */
+static u32 painter;                             /* that window */
+static volatile bool over_painter;              /* the pointer is over it */
+bool ce_gapi_arrow;
+static void show_pointer(void) {
+    bool hidden = shown < 0 || (cursor == 1 && over_painter && !ce_gapi_arrow);
+    plat_cursor(hidden ? 0 : cursor, gwe_mouse.x, gwe_mouse.y);
+}
+static void pointer_over(window_t *w) {
+    window_t *p = w && painter ? window_of(painter) : NULL;
+    over_painter = p && window_root(w) == window_root(p);
+    show_pointer();
+}
+void gwe_painter(u32 h) {
+    painter = h;
+    pointer_over(h ? window_at(gwe_mouse.x, gwe_mouse.y) : NULL);
+}
 
 static void event(event_t e) {
     e.time = plat_ticks();
@@ -119,7 +137,7 @@ static void move_to(int32_t x, int32_t y) {
     if (y >= cage.b) y = cage.b - 1;
     gwe_mouse.x = x < cage.l ? cage.l : x;
     gwe_mouse.y = y < cage.t ? cage.t : y;
-    plat_cursor(shown < 0 ? 0 : cursor, gwe_mouse.x, gwe_mouse.y);
+    show_pointer();
 }
 static void press(u32 now) {
     static const uint8_t vk[3] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON };
@@ -141,7 +159,7 @@ void ce_input_mouse(int32_t dx, int32_t dy, int32_t wheel, u32 now) {
 }
 void gwe_cursor(u32 shape) {
     cursor = shape;
-    plat_cursor(shown < 0 ? 0 : cursor, gwe_mouse.x, gwe_mouse.y);
+    show_pointer();
 }
 int32_t ce_ShowCursor(u32 show) { shown += show ? 1 : -1; gwe_cursor(cursor); return shown; }
 u32 ce_SetCursorPos(int32_t x, int32_t y) { ce_input_mouse_at(x, y, buttons); return 1; }
@@ -244,6 +262,7 @@ static int mouse_message(queue_t *q, const msg_t *e, msg_t *m, const filter_t *f
     bool down = e->lparam;
     if (vk && remove) keys[vk] = down ? 0x80 : 0;
     window_t *w = capture ? capture : window_at(e->pt.x, e->pt.y);
+    pointer_over(w);
     if (!w || !w->thread || window_root(w)->style & WS_DISABLED) return -1;
     if (w->thread != q->thread) {
         queue_t *o = queue_of(w->thread);
@@ -573,6 +592,7 @@ u32 ce_RegisterWindowMessageW(u32 name) {
 
 void message_window_gone(u32 h) {
     if (click.h == h) click.h = 0;
+    if (painter == h) gwe_painter(0);
     for (queue_t *q = queues; q; q = q->next) {
         for (u32 i = 0; i < q->posted.n;) if (q->posted.m[i].hwnd == h) take_out(&q->posted, i); else i++;
         for (timer_t **p = &q->timers, *t; (t = *p);) if (t->h == h) { *p = t->next; plat_free(t); } else p = &t->next;
@@ -601,6 +621,8 @@ void messages_init(void) {                      /* there is a screen now */
     u32 p = lock();
     head = tail = buttons = 0;
     shown = 0;
+    painter = 0;
+    over_painter = false;
     memset(keys, 0, sizeof keys);
     for (u32 i = 0; i < 256; i++) now_down[i] = 0;
     memset(&click, 0, sizeof click);
