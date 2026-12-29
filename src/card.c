@@ -42,9 +42,20 @@ static volatile bool offered, ejected;          /* the card is in the reader; th
 static volatile bool changed;                   /* since the computer last asked: what it remembers is old */
 static struct { uint32_t lba, bytes; uint8_t *data; bool write; } work;
 static volatile bool work_waits;
+static bool replugged;                          /* since the card was offered */
+static uint32_t silent_since;
 
 bool card_can_be_disk(void) { return true; }
-bool card_has_computer(void) { return tud_mounted(); }
+bool card_has_computer(void) { return tud_ready(); }
+
+/* As if the cable had been pulled and put back. A computer that has safely removed the device, the
+ * disk and the console, waits for just that; until then it does not see what is offered. */
+static void replug(void) {
+    replugged = true;
+    tud_disconnect();
+    sleep_ms(500);                              /* a hub is asked for news every 255 ms */
+    tud_connect();
+}
 
 bool card_to_computer(void) {
     if (card_state != CARD_HERE) return false;
@@ -56,6 +67,9 @@ bool card_to_computer(void) {
     changed = true;
     card_state = CARD_AT_COMPUTER;
     offered = true;
+    replugged = false;
+    silent_since = time_us_32();
+    if (!tud_ready()) replug();                 /* its port is off or asleep */
     return true;
 }
 void card_take_back(void) {
@@ -77,6 +91,10 @@ bool card_poll(void) {
     if (ejected) {
         ejected = false;
         card_take_back();
+    }
+    if (offered && changed && !replugged) {     /* the computer looks at a reader every second or two */
+        if (!tud_ready()) silent_since = time_us_32();
+        else if (time_us_32() - silent_since > 5000000) replug();
     }
     return any;
 }
