@@ -31,8 +31,8 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.50.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.50 to v0.51 for a small
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.51.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.51 to v0.52 for a small
 one, to v0.60 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
@@ -56,8 +56,9 @@ cross moves it, B is the left button, A the right one. A short press is one pixe
 What a pad does not do as a mouse are keys for the program: the cross is the arrows, A Enter, B space, Select Tab, Start Escape,
 SNES's X, Y, L and R a Pocket PC's four buttons.
 
-The code of a large program (from 1 MB) is kept in the free part of a 16 MB flash, so that the PSRAM is left for its data. That
-takes about 20 seconds when the program is started for the first time, or after another one has been there.
+The code of a large program (from 1 MB) is kept in the free part of the flash, so that the PSRAM is left for its data. That
+takes about 20 seconds when the program is started for the first time, or after another one has been there. The end of the
+flash, where pico-launcher, murmulator-os2, frank-kickstart or frank-os live, is not touched. Of a chip of 4 MB about 3.2 MB can be used.
 
 The same console is on the board's own USB port (CDC), where a command is `~C run bench.exe~`. With
 `-DFRANK_CONSOLE=uart` it is on the UART and the USB port takes a keyboard, a mouse or a stick (`1:/`), so

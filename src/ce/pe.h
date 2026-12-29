@@ -29,11 +29,12 @@ typedef struct {
     void (*free)(void *p);
     /* The address of an import: name is NULL for one by ordinal. 0: not there. */
     uint32_t (*import)(const char *dll, uint32_t ordinal, const char *name);
-    /* A large EXE may start in flash. rom: where to put an image whose first `fixed` bytes, whole blocks,
-     * never change and go there, with memory for the `rest` right behind them; 0: not there.
+    /* A large EXE may start in flash. rom: where to put an image of `size` bytes, of which the first
+     * `*fixed`, whole blocks, never change: they go there, or as many of them as fit, which it says in
+     * *fixed, with memory for the others right behind them; 0: not there.
      * rom_write: a block that differs, from the buffer `block`; false: the flash fails.
      * block NULL: no flash. */
-    uint32_t (*rom)(uint32_t fixed, uint32_t rest);
+    uint32_t (*rom)(uint32_t *fixed, uint32_t size);
     bool (*rom_write)(uint32_t at, const void *block);
     void *block;
 } ce_loader_t;

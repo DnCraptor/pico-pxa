@@ -28,10 +28,14 @@ typedef struct { uint32_t size, want; } block_t;
 
 static uint32_t HEAP_LO = POOL_LO, rom_blocks, used, most;      /* bytes in blocks: now, at most */
 static void heap_init(void) { *(block_t *)HEAP_LO = (block_t){ HEAP_HI - HEAP_LO, 0 }; used = most = 0; }
-static uint32_t rom(uint32_t fixed, uint32_t rest) {
-    HEAP_LO = fixed ? POOL_LO + ((rest + 15) & ~15u) : POOL_LO;
+#ifndef ROM_MOST
+#define ROM_MOST (FLASH_HI - FLASH_LO)          /* less: a smaller chip, only a part of the code fits */
+#endif
+static uint32_t rom(uint32_t *fixed, uint32_t size) {
+    if (*fixed > ROM_MOST) *fixed = ROM_MOST;
+    HEAP_LO = *fixed ? POOL_LO + ((size - *fixed + 15) & ~15u) : POOL_LO;
     heap_init();
-    return fixed ? FLASH_HI - fixed : 0;
+    return *fixed ? FLASH_HI - *fixed : 0;
 }
 static bool rom_write(uint32_t at, const void *block) {
     if (at & 0xffff || at < FLASH_LO || at >= FLASH_HI) { sayf("flash: %x is no block\n", at); quit(5); }

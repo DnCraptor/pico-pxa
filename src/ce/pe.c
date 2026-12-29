@@ -161,9 +161,9 @@ ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m) {
         m->rom = dir[12].rva < m->size ? dir[12].rva : m->size;
         for (uint32_t i = 0; i < n_sec; i++) if (sec[i].flags & SEC_WRITE && sec[i].rva < m->rom) m->rom = sec[i].rva;
         m->rom &= ~(CE_ROM_BLOCK - 1u);
-        if (m->rom >= CE_ROM_LEAST && (m->host = l->rom(m->rom, m->size - m->rom))) {
+        if (m->rom >= CE_ROM_LEAST && (m->host = l->rom(&m->rom, m->size))) {
             e = to_flash(l, m, sec, n_sec);
-            if (e == CE_FLASH) { m->host = l->rom(0, 0); e = CE_OK; }
+            if (e == CE_FLASH) { m->rom = 0; m->host = l->rom(&m->rom, m->size); e = CE_OK; }
         }
         if (!m->host) m->rom = 0;
     }

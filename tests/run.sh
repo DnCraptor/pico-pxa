@@ -48,7 +48,7 @@ build_elf & P1=$!
 build_ce ce & P2=$!
 # Threads change after some thousand instructions, a "millisecond" is 5050 long, the arena is small
 # and the program is stopped for the menus, with its files closed, again and again
-[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1 -DPAUSE_EVERY=61" & P3=$!
+[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1 -DPAUSE_EVERY=61 -DROM_MOST=0x30000" & P3=$!
 wait $P1; wait $P2; wait $P3
 if [ -n "$MODE" ]; then
     # Rounds 2 to 5, so that starting and translating do not count. The timer: 50 instructions.
@@ -105,10 +105,10 @@ one_copy() { # large blocks: src/ce/block.c
     if grep -q ': 0 bytes wrong' "$B/copy.out" && grep -q '^\[xlat\] 259 copies' "$B/copy.out"; then echo "ok   copy  $(grep wrong "$B/copy.out")"
     else echo "FAIL copy"; cat "$B/copy.out"; return 1; fi
 }
-one_flash() { # an EXE whose first part goes into flash
-    python3 ../tools/cepe.py -o "$B/flash.exe" ce/flash.c && timeout 60 bash -c "m33 ce '$B/flash.exe'" > "$B/flash.out" 2>&1 || true
-    if grep -q '^exit code 0' "$B/flash.out" && grep -q '^\[ce\] 00040000 bytes in flash, 4 blocks written, then 0' "$B/flash.out"; then echo "ok   flash  $(grep right "$B/flash.out")"
-    else echo "FAIL flash"; cat "$B/flash.out"; return 1; fi
+one_flash() { # name harness blocks: an EXE whose first part goes into flash
+    python3 ../tools/cepe.py -o "$B/$1.exe" ce/flash.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/$1.out" && grep -q "^\[ce\] 000${3}0000 bytes in flash, $3 blocks written, then 0" "$B/$1.out"; then echo "ok   $1  $(grep right "$B/$1.out")"
+    else echo "FAIL $1"; cat "$B/$1.out"; return 1; fi
 }
 one_threads() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/threads.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
@@ -136,7 +136,7 @@ one_fault() { # the program ends, its file is closed, and the next one runs
 }
 export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_wave
 export B G LOW HIGH CASES
-{ echo one_prog; echo one_copy; echo one_flash; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+{ echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
   echo one_wave wave ce; echo one_wave wave-moved ce --reloc
