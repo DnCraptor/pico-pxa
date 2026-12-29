@@ -134,6 +134,8 @@ func xlat_run
     push    {r4-r11, lr}
     sub     sp, #4
     vpush   {s16-s31}
+    ldr.w   r12, =xlat_main_sp
+    str     sp, [r12]
     bic     r1, r1, #7
     msr     psp, r1
     mrs     r3, control
@@ -143,15 +145,19 @@ func xlat_run
     push    {r0, r1}                /* fn for xlat_call, and a word to keep sp a multiple of 8 */
     ldmia   r2, {r0-r3}
     bl      xlat_call
-/* void xlat_exit(code): the main stack is as xlat_run left it, all else is on the thread's */
+/* void xlat_exit(code): from the thread's stack or, out of the translator, from the main one */
 func xlat_exit
     mrs     r3, control
     bic     r3, r3, #2
     msr     control, r3
     isb
+    ldr.w   r3, =xlat_main_sp
+    ldr.w   sp, [r3]
     vpop    {s16-s31}
     add     sp, #4
     pop     {r4-r11, pc}
+    .global xlat_rt_end
+xlat_rt_end:
 
     .ltorg
 
@@ -160,3 +166,8 @@ func xlat_exit
 xlat_ctx_regs:                      /* s16, s17 */
     .word   xlat_stats
     .word   xlat_l1
+
+    .bss
+    .balign 4
+xlat_main_sp:                       /* where xlat_run left the main stack */
+    .space  4

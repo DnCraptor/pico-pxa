@@ -73,6 +73,13 @@ uint32_t ce_threads_run(uint32_t entry, uint32_t stack_lo, uint32_t stack_hi, co
 void ce_threads_clear_slot(uint32_t slot);
 void ce_isr_pendsv(void);                       /* for the vector table */
 void ce_isr_systick(void);
+/* From the fault handlers, with the stacked frame: writes down what happened. true: the program is
+ * to blame, and on return from the fault it ends with CE_ACCESS_VIOLATION. false: the fault is in
+ * native code, which may have been in the middle of something: the board has to start again. */
+typedef struct { uint32_t r[16], cfsr, address, guest; } ce_fault_t;
+enum { CE_ACCESS_VIOLATION = (int)0xc0000005, CE_ILLEGAL_INSTRUCTION = (int)0xc000001d };
+enum { CE_STACK_FULL = 1 << 20 };              /* in cfsr */
+bool ce_fault(uint32_t *frame, const uint32_t *r4_11, uint32_t exc_return, ce_fault_t *f);
 
 /* A handle for something of another part, which `close` gets with the last CloseHandle or when the
  * program ends. 0: no more handles. */

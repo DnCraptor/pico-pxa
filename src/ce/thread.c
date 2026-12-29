@@ -613,6 +613,37 @@ void ce_threads_init(u32 *process) {
     ce_thread_kdata(&main_thread.data, main_thread.handle);
 }
 
+/* ---- the program's faults ---- */
+
+static bool running;
+bool ce_fault(u32 *frame, const u32 *r4_11, u32 exc_return, ce_fault_t *f) {
+    enum { FRAME = 26 };                        /* words, with s0-s15 */
+    u32 cfsr = *(volatile u32 *)0xe000ed28, pc = frame[6], limit;
+    bool own_stack = exc_return >> 2 & 1, full = own_stack && cfsr & CE_STACK_FULL, ours = full || xlat_ours(pc);
+    __asm__ volatile("mrs %0, psplim" : "=r"(limit));
+    if (full && (u32)(uintptr_t)frame - limit < 8) {     /* no room for the frame either: it is not there, but the return takes one */
+        memset(frame, 0, FRAME * sizeof *frame);
+        pc = 0;
+    }
+    memcpy(f->r, frame, 16);
+    memcpy(f->r + 4, r4_11, 32);
+    f->r[12] = frame[4];
+    f->r[13] = (u32)(uintptr_t)(frame + (exc_return >> 4 & 1 ? 8 : FRAME)) + (frame[7] >> 9 & 1) * 4;
+    f->r[14] = frame[5];
+    f->r[15] = pc;
+    f->cfsr = cfsr;                             /* MMFAR, BFAR: if they are valid */
+    f->address = cfsr >> 7 & 1 ? *(volatile u32 *)0xe000ed34 : cfsr >> 15 & 1 ? *(volatile u32 *)0xe000ed38 : 0;
+    f->guest = xlat_guest_pc(pc);
+    if (!f->guest) f->guest = xlat_at;
+    /* On the main stack the translator and the interpreter run, on the program's its own code and the API */
+    if (!running || !(exc_return >> 3 & 1) || (own_stack && !ours)) return false;
+    frame[0] = (u32)CE_ACCESS_VIOLATION;
+    frame[6] = (u32)(uintptr_t)xlat_exit & ~1u;
+    frame[7] = 1 << 24;
+    *(volatile u32 *)0xe000ed28 = cfsr;         /* write one to clear */
+    return true;
+}
+
 static u32 stopped(u32 pc[XLAT_STOPPED]) {
     u32 n = 0;
     for (u32 i = 0; i < n_threads; i++) if (threads[i] != ce_current && threads[i]->stopped) pc[n++] = threads[i]->stopped;
@@ -636,7 +667,9 @@ u32 ce_threads_run(u32 entry, u32 lo, u32 hi, const u32 args[4]) {
     SYST[2] = 0;
     SYST[0] = 7;                                /* the processor's clock, its interrupt, on */
     set_limit(lo);
+    running = true;
     u32 code = (u32)xlat_run(entry, hi, args);  /* whoever ends the program returns from here */
+    running = false;
     SYST[0] = 0;
     ICSR = PENDSVCLR | PENDSTCLR;
     __asm__ volatile("dsb\n\tisb" ::: "memory");

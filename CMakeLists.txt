@@ -65,7 +65,7 @@ if(VERSION_MINOR MATCHES "^[0-9]$")
 endif()
 set(FIRMWARE_VERSION "v${VERSION_MAJOR}.${VERSION_MINOR}")
 
-# The image's name, as in murm386: m2p2p-PXA-504MHz-1.65V-P168-v0.30. "p2p": it needs PSRAM ("p2"
+# The image's name, as in murm386: m2p2p-PXA-504MHz-1.65V-P168-v0.31. "p2p": it needs PSRAM ("p2"
 # is for images that run without it as well). The clocks are the board file's unless FRANK_CPU_MHZ, FRANK_VREG or FRANK_PSRAM_MHZ are given; at another CPU clock
 # murr takes 133 MHz for the PSRAM.
 file(READ ${FRANK_SDK_DIR}/boards/gen/boards.json BOARDS)

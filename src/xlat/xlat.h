@@ -56,6 +56,9 @@ extern int64_t xlat_acc0;                   /* XScale's accumulator, the running
 
 /* Addresses [lo, hi) hold native code: a guest branch there is an API call. */
 void xlat_set_native(uint32_t lo, uint32_t hi);
+/* The program's code is in host addresses [lo, hi): a branch to anywhere else is xlat_undefined()'s,
+ * with 0 for the instruction, as is one to Thumb code. */
+void xlat_set_code(uint32_t lo, uint32_t hi);
 /* An EXE without relocations is linked at `lo` (0x00010000 for CE) and loaded at
  * `host`; host - lo must be a multiple of 64 KB. hi == lo: no such EXE. */
 void xlat_set_low(uint32_t lo, uint32_t hi, uint32_t host);
@@ -88,7 +91,7 @@ static inline uint32_t xlat_map(uint32_t a) {
 uint64_t xlat_call(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t fn);
 /* The same on a stack of its own (PSP), for a new guest thread. */
 uint64_t xlat_run(uint32_t fn, uint32_t sp, const uint32_t args[4]);
-/* From an API function on such a stack, however deep: that xlat_run() returns this (ExitThread). */
+/* From an API function on such a stack or from xlat_undefined(), however deep: that xlat_run() returns this. */
 void __attribute__((noreturn)) xlat_exit(uint32_t code);
 
 /* SWI, BKPT and what the translator does not know. false: undefined instruction. */
@@ -107,5 +110,8 @@ void xlat_sweep_trap(uint32_t insn);
 
 /* The guest address of a host address in the arena, 0 if there is none (profiler, SEH). */
 uint32_t xlat_guest_pc(uint32_t host_pc);
+/* For a fault: is this translated code or the runtime's, with the program's registers? */
+bool xlat_ours(uint32_t host_pc);
+extern uint32_t xlat_at;                /* the guest address that the translator or the interpreter saw last */
 
 #endif

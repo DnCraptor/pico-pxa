@@ -31,16 +31,21 @@ void quit(uint32_t code) {
     for (;;) { }
 }
 
+/* ce.c ends the program, elf.c the test */
+bool __attribute__((weak)) fault_ends(uint32_t *frame, uint32_t *r4_11, uint32_t exc) { (void)frame; (void)r4_11; (void)exc; return false; }
+void __attribute__((weak)) undefined_ends(void) { }
+
 void xlat_undefined(const xlat_regs_t *r, uint32_t w) {
     sayf("\nundefined %x at %x\n", w, r->r[15]);
     for (int i = 0; i < 16; i++) sayf(" r%u=%x", (uint32_t)i, r->r[i]);
     say("\n");
+    undefined_ends();
     quit(3);
 }
 
 void fault_c(uint32_t *frame, uint32_t *r4_11, uint32_t exc) {
     volatile uint32_t *cfsr = (volatile uint32_t *)0xe000ed28;
-    if (xlat_low_fault(frame, r4_11, exc)) { *cfsr = *cfsr; return; }
+    if ((*cfsr & 2 && xlat_low_fault(frame, r4_11, exc)) || fault_ends(frame, r4_11, exc)) { *cfsr = *cfsr; return; }
     sayf("\nfault: pc %x lr %x cfsr %x mmfar %x guest %x\n", frame[6], frame[5], *cfsr,
          *(volatile uint32_t *)0xe000ed34, xlat_guest_pc(frame[6]));
     sayf("r0 %x r1 %x r2 %x r3 %x r12 %x\n", frame[0], frame[1], frame[2], frame[3], frame[4]);

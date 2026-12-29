@@ -52,7 +52,8 @@ static struct { uint32_t lo, hi; } const_range[XLAT_CONST_RANGES];
 static uint32_t n_const;
 
 /* xlat_rt.S */
-extern const char xlat_dispatch[], xlat_link[], xlat_trap[], xlat_leave[], xlat_native[];
+extern const char xlat_dispatch[], xlat_link[], xlat_trap[], xlat_leave[], xlat_native[], xlat_rt_end[];
+uint32_t xlat_at;
 #define CODE(sym) ((const void *)((uintptr_t)(sym) & ~1u))
 
 typedef struct { uint32_t target; uint32_t site; } exit_t;  /* site: arena offset << 4 | condition, 14 = B.W */
@@ -1046,6 +1047,8 @@ void xlat_init(void *mem, uint32_t bytes) {
     xlat_stats = (xlat_stats_t){ 0 };
 }
 void xlat_set_native(uint32_t lo, uint32_t hi) { native_lo = lo; native_hi = hi; }
+static uint32_t code_lo, code_size = ~0u;
+void xlat_set_code(uint32_t lo, uint32_t hi) { code_lo = lo; code_size = hi - lo; }
 void xlat_set_low(uint32_t lo, uint32_t hi, uint32_t host) {
     xlat_low.lo = lo; xlat_low.size = hi - lo; xlat_low.delta = host - lo;
     n_checks = 0;                                       /* they were another program's */
@@ -1076,6 +1079,7 @@ static uint32_t resolve(uint32_t g) {
     if (g == RET_MAGIC) return (uint32_t)(uintptr_t)CODE(xlat_leave);
     uint32_t h = find(g);
     if (h) return h;
+    xlat_at = g;
     if (n_l2 > L2_SIZE - 2 * MAX_INSNS || n_regions == MAX_REGIONS) xlat_flush();
     find_room();
     uint32_t fn = is_native(g) ? g : g - XLAT_KCALL < XLAT_KCALL_SIZE && xlat_kernel_hook ? xlat_kernel_hook(g) : 0;
@@ -1088,7 +1092,7 @@ static uint32_t resolve(uint32_t g) {
         enter(g, h);
         return h;
     }
-    if (g & 3) {                                        /* Thumb code: not yet */
+    if (g & 3 || xlat_map(g) - code_lo >= code_size) {  /* Thumb code: not yet; or no code at all */
         xlat_regs_t r = { .r[15] = g };
         xlat_undefined(&r, 0);
     }
@@ -1146,6 +1150,10 @@ uint32_t xlat_link_c(const exit_t *x) {
 
 static uint32_t place(const region_t *r, uint32_t k) {  /* where instruction k of `again` runs */
     return r->host + (uint32_t)((uintptr_t)again.host[k] - (uintptr_t)again.host[0]);
+}
+bool xlat_ours(uint32_t pc) {
+    return pc - (uint32_t)(uintptr_t)arena < (uint32_t)((uintptr_t)arena_end - (uintptr_t)arena) ||
+           pc - (uint32_t)(uintptr_t)CODE(xlat_dispatch) < (uint32_t)((uintptr_t)xlat_rt_end - (uintptr_t)CODE(xlat_dispatch));
 }
 uint32_t xlat_guest_pc(uint32_t host) {
     const region_t *r = region_of(host);

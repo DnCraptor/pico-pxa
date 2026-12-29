@@ -170,7 +170,7 @@ static bool mul(xlat_regs_t *r, uint32_t w) {
 }
 
 void xlat_trap_c(xlat_regs_t *r, uint32_t w) {
-    uint32_t pc = r->r[15];
+    uint32_t pc = xlat_at = r->r[15];
     xlat_stats.traps++;
 #ifdef TRAP_HIST
     trap_hist(w, pc);

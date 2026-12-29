@@ -14,7 +14,7 @@ static uint8_t arena[ARENA_KB * 1024] __attribute__((aligned(8)));
 
 /* First fit over the "PSRAM"; a block: its size with the header, bit 0: taken, and its user's */
 #define HEAP_LO 0x80100000u
-#define HEAP_HI (DISK - 0x100000u)          /* the program's stack is between the two */
+#define HEAP_HI (HEAP_LO + 8092 * 1024u)    /* as much as on the board */
 #define DISK 0x80d00000u
 #define DISK_BYTES 0x200000u
 typedef struct { uint32_t size, want; } block_t;
@@ -144,6 +144,11 @@ static void sweep(const ce_module_t *m) {
 }
 #endif
 
+static ce_fault_t fault;
+static bool faults;
+bool fault_ends(uint32_t *frame, uint32_t *r4_11, uint32_t exc) { return faults = ce_fault(frame, r4_11, exc, &fault); }
+void undefined_ends(void) { xlat_exit((uint32_t)CE_ILLEGAL_INSTRUCTION); }
+
 int main(void) {
     const char *rest, *name = host_argument(&rest);
     uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a);
@@ -173,7 +178,11 @@ int main(void) {
     stats();
     quit(0);
 #endif
-    uint32_t code = ce_process_run(HEAP_HI, HEAP_HI + 0x100000, args, 5);
+    xlat_set_code(HEAP_LO, HEAP_HI);
+    uint32_t stack_bytes = ce_stack_size(m.stack), stack = (uint32_t)(uintptr_t)plat_alloc(stack_bytes, 8);
+    if (!stack) { say("no memory for the stack\n"); quit(2); }
+    uint32_t code = ce_process_run(stack, stack + stack_bytes, args, 5);
+    if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
     card_close();
     sayf("exit code %u\n", code);
     extern uint32_t block_passed;

@@ -26,6 +26,7 @@
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 6 ---- */
 
 #define ARENA_BYTES (128 * 1024)
+#define PSRAM 0x11000000u
 static uint8_t arena[ARENA_BYTES] __attribute__((aligned(8)));
 
 /* ---- the platform of src/ce ---- */
@@ -63,7 +64,7 @@ uint32_t plat_tick_clocks(void) { return clock_get_hz(clk_sys) / 1000; }
  * map off, and 0x00010000-0x01FFFFFF (and 0xFFFFC800) belong to none. */
 static void mpu_on(bool on) {
     static const struct { uint32_t lo, hi, bits; } map[] = {    /* bits: XN 1, attribute index << 1, shareability << 3 */
-        { 0x00000000, 0x00007fff, 0 },          /* boot ROM */
+        { 0x00000000, 0x00007fff, 0 },          /* boot ROM: off, NULL is the program's mistake; see rom_wanted() */
         { 0x10000000, 0x1fffffff, 0 },          /* flash, PSRAM, their uncached aliases */
         { 0x20000000, 0x20081fff, 3 << 3 },     /* SRAM: shareable, for the SDK's spin locks */
         { 0x40000000, 0x5fffffff, 1 | 1 << 1 }, /* peripherals */
@@ -76,21 +77,54 @@ static void mpu_on(bool on) {
         for (uint32_t i = 0; i < count_of(map); i++) {
             mpu_hw->rnr = i;
             mpu_hw->rbar = map[i].lo | 1 << 1 | (map[i].bits & 0x19);   /* AP: read and write */
-            mpu_hw->rlar = (map[i].hi & ~31u) | (map[i].bits & 6) | 1;
+            mpu_hw->rlar = (map[i].hi & ~31u) | (map[i].bits & 6) | (i != 0);
         }
-        scb_hw->shcsr |= M33_SHCSR_MEMFAULTENA_BITS;
         mpu_hw->ctrl = M33_MPU_CTRL_ENABLE_BITS;
     }
     __dsb();
     __isb();
 }
 
-bool __attribute__((used)) low_fault(uint32_t *frame, uint32_t *r4_11, uint32_t exc_return) {
-    if (!xlat_low_fault(frame, r4_11, exc_return)) return false;
-    scb_hw->cfsr = 0xff;                        /* MemManage's bits: write one to clear */
+/* Native code that calls the boot ROM, once: from then on it is there for the program too. */
+static bool rom_wanted(uint32_t pc) {
+    enum { FETCH = 1, DATA = 2, ADDRESS_VALID = 0x80 };
+    uint32_t cfsr = scb_hw->cfsr, at = cfsr & FETCH ? pc : cfsr & ADDRESS_VALID ? scb_hw->mmfar : ~0u;
+    if (at > 0x7fff || (cfsr & DATA && xlat_ours(pc))) return false;
+    mpu_hw->rnr = 0;
+    if (mpu_hw->rlar & 1) return false;
+    mpu_hw->rlar |= 1;
+    __dsb();
+    __isb();
     return true;
 }
-/* murr's own handler takes the rest, with the same stacked frame */
+
+/* What the board was doing, over a restart: main() says it. */
+enum { LAST = 0x50584131, NOTHING = 0, LOADING, RUNNING };
+static struct { uint32_t magic, stage, faults; char program[64]; ce_fault_t fault; } last __attribute__((section(".uninitialized_data.last")));
+static void last_is(uint32_t stage, const char *program) {
+    last.magic = LAST;
+    last.faults = 0;
+    if (program) { strncpy(last.program, program, sizeof last.program - 1); last.program[sizeof last.program - 1] = 0; }
+    last.stage = stage;
+}
+static void show_fault(const ce_fault_t *f) {
+    printf("%s near %08lx: address %08lx, cfsr %08lx\n", f->cfsr & CE_STACK_FULL ? "the program's stack is full" : "wrong address, the program's code",
+           (unsigned long)f->guest, (unsigned long)f->address, (unsigned long)f->cfsr);
+    for (int i = 0; i < 16; i++) printf(" r%d=%08lx%s", i, (unsigned long)f->r[i], i % 5 == 4 || i == 15 ? "\n" : "");
+}
+
+bool __attribute__((used)) low_fault(uint32_t *frame, uint32_t *r4_11, uint32_t exc_return) {
+    if ((scb_hw->cfsr & 2 && xlat_low_fault(frame, r4_11, exc_return)) || rom_wanted(frame[6])) {
+        scb_hw->cfsr = 0xff;                    /* MemManage's bits: write one to clear */
+        return true;
+    }
+    bool ends = ce_fault(frame, r4_11, exc_return, &last.fault);
+    last.faults = last.stage == RUNNING;
+    if (!ends) mpu_hw->ctrl = 0;                /* the restart needs the boot ROM */
+    return ends;
+}
+bool frank_crash_screen(const frank_crash_t *c, int seconds_left) { (void)c; (void)seconds_left; mpu_hw->ctrl = 0; return false; }   /* so does a panic's */
+/* murr's own handler takes the rest, with the same stacked frame, and restarts the board */
 static void __attribute__((naked)) isr_low_window(void) {
     __asm__ volatile(
         "tst lr, #4\n\t"
@@ -112,12 +146,17 @@ static void __attribute__((naked)) isr_low_window(void) {
 }
 
 void xlat_undefined(const xlat_regs_t *r, uint32_t insn) {
-    printf("undefined instruction %08lx at %08lx\n", (unsigned long)insn, (unsigned long)r->r[15]);
-    for (int i = 0; i < 15; i++) printf(" r%d=%08lx%s", i, (unsigned long)r->r[i], i % 5 == 4 ? "\n" : "");
-    uint32_t control;
-    __asm__ volatile("mrs %0, control" : "=r"(control));
-    if (control & 2) xlat_exit(0xc000001d);     /* on the program's stack: only the program ends */
-    panic("undefined instruction in the program");
+    if (insn) {
+        printf("undefined instruction %08lx at %08lx\n", (unsigned long)insn, (unsigned long)r->r[15]);
+        for (int i = 0; i < 15; i++) printf(" r%d=%08lx%s", i, (unsigned long)r->r[i], i % 5 == 4 ? "\n" : "");
+    } else {                                    /* xlat_rt.S has put r0-r5, the address and lr there */
+        const uint32_t *sp;
+        __asm__ volatile("mrs %0, psp" : "=r"(sp));
+        printf("the program went to %08lx, where there is no ARM code%s; lr=%08lx r0=%08lx r1=%08lx\n", (unsigned long)r->r[15],
+               r->r[15] & 1 ? " (Thumb?)" : "", (unsigned long)sp[7], (unsigned long)sp[0], (unsigned long)sp[1]);
+    }
+    if (last.stage != RUNNING) panic("undefined instruction, no program");
+    xlat_exit((uint32_t)CE_ILLEGAL_INSTRUCTION);
 }
 
 /* ---- running a program ---- */
@@ -127,12 +166,20 @@ static bool file_read(void *file, uint32_t off, void *to, uint32_t n) {
     return f_lseek(file, off) == FR_OK && f_read(file, to, n, &got) == FR_OK && got == n;
 }
 
-/* The program has core 0 to itself: a timer keeps the watchdog quiet and looks at the keyboard. */
+/* The program has core 0 to itself, and its loading may take seconds: a timer keeps the watchdog
+ * quiet and looks at the keyboard. Ctrl+Alt+Del needs the boot ROM. */
 static bool alive(repeating_timer_t *t) {
     (void)t;
     frank_watchdog_feed();
     frank_crumb_tick();
+    uint32_t mpu = mpu_hw->ctrl;
+    mpu_hw->ctrl = 0;
+    __dsb();
+    __isb();
     ui_poll_running();
+    mpu_hw->ctrl = mpu;
+    __dsb();
+    __isb();
     return true;
 }
 
@@ -212,35 +259,44 @@ static void cmd_run(const char *line) {
     ce_missing_init();
     ce_loader_t l = { &f, file_read, plat_alloc, plat_free, ce_import };
     ce_module_t m;
+    repeating_timer_t t;
+    add_repeating_timer_ms(20, alive, NULL, &t);
+    last_is(LOADING, path);
     ce_error_t e = ce_load(&l, &m);
     f_close(&f);
-    if (e != CE_OK) { printf("%s: cannot load, error %d\n", path, e); return; }
-    uint32_t stack_bytes = ce_stack_size(m.stack);
-    uint8_t *stack = plat_alloc(stack_bytes, 8);
+    uint32_t stack_bytes = e == CE_OK ? ce_stack_size(m.stack) : 0;
+    uint8_t *stack = e == CE_OK ? plat_alloc(stack_bytes, 8) : NULL;
     if (stack) {
         printf("%s at %08lx (%08lx), %lu bytes, %lu imports missing\n", path, (unsigned long)m.host,
                (unsigned long)m.base, (unsigned long)m.size, (unsigned long)ce_missing_imports);
         ce_process_init(&m, wpath, args);
-        repeating_timer_t t;
-        add_repeating_timer_ms(20, alive, NULL, &t);
+        last.stage = RUNNING;
         mpu_on(true);
         uint32_t t0 = time_us_32();
         uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + stack_bytes, args, 5);
         t0 = time_us_32() - t0;
         mpu_on(false);
-        cancel_repeating_timer(&t);
+        if (last.faults) show_fault(&last.fault);
         const xlat_stats_t *s = &xlat_stats;
-        printf("exit code %lu, %lu us; %lu misses, %lu traps, %lu low\n", (unsigned long)code, (unsigned long)t0,
+        printf("exit code %ld, %lu us; %lu misses, %lu traps, %lu low\n", (long)code, (unsigned long)t0,
                (unsigned long)s->dispatch_miss, (unsigned long)s->traps, (unsigned long)s->low_traps);
         printf("%lu regions, %lu -> %lu instructions, %lu arena bytes, %lu flushes\n", (unsigned long)s->regions,
                (unsigned long)s->guest_insns, (unsigned long)s->host_insns, (unsigned long)s->host_bytes, (unsigned long)s->flushes);
-    } else printf("no memory for the stack\n");
+    } else if (e != CE_OK) printf("%s: cannot load, error %d\n", path, e);
+    else printf("no memory for the stack\n");
     while (blocks) plat_free(blocks + 1);
+    last_is(NOTHING, NULL);
+    cancel_repeating_timer(&t);
 }
 
 int main(void) {
     terminal_init();
     frank_init("pico-pxa", PXA_VERSION);
+    if (last.magic == LAST && last.stage) {
+        printf("boot: the restart came while %.63s was %s\n", last.program, last.stage == LOADING ? "being loaded" : "running");
+        if (last.faults) show_fault(&last.fault);
+    }
+    last_is(NOTHING, NULL);
     frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, from /PXA if no folder is given");
     frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card; /PXA without one");
     frank_console_add("type", cmd_type, "PATH: shows a text file");
@@ -251,14 +307,17 @@ int main(void) {
     ce_clock_set(__DATE__, __TIME__);
     xlat_init(arena, sizeof arena);
     xlat_set_native(XIP_BASE, XIP_BASE + PICO_FLASH_SIZE_BYTES);
+    xlat_set_code(PSRAM, PSRAM + frank_psram_size());
     exception_set_exclusive_handler(MEMMANAGE_EXCEPTION, isr_low_window);
+    exception_set_exclusive_handler(BUSFAULT_EXCEPTION, isr_low_window);
+    exception_set_exclusive_handler(USAGEFAULT_EXCEPTION, isr_low_window);
+    scb_hw->shcsr |= M33_SHCSR_MEMFAULTENA_BITS | M33_SHCSR_BUSFAULTENA_BITS | M33_SHCSR_USGFAULTENA_BITS;
     exception_set_exclusive_handler(PENDSV_EXCEPTION, ce_isr_pendsv);
     exception_set_exclusive_handler(SYSTICK_EXCEPTION, ce_isr_systick);
 
     frank_watchdog_start(2000);
     frank_boot_ok();
-    for (unsigned n = 0;; n++) {
-        frank_crumb(1, n);
+    for (;;) {                                  /* no frank_crumb(): after a hang murr would go to BOOTSEL, with no picture */
         frank_crumb_tick();
         frank_watchdog_feed();
         terminal_poll();

@@ -16,7 +16,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -113,9 +113,15 @@ one_files() { # name harness [--reloc]: twice with the same card, on which the r
     if [ "$(grep -c '^exit code 0' "$B/$1.out")" = 2 ] && grep -q 'this was run 2' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | tail -1)"
     else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_threads one_files
+one_fault() { # the program ends, its file is closed, and the next one runs
+    python3 ../tools/cepe.py -o "$B/fault.exe" ce/fault.c && rm -f "$B/fault.exe.img" && truncate -s 2M "$B/fault.exe.img" || return 1
+    for i in 1 2 3 4 5 6 7 0; do timeout 60 bash -c "m33 ce '$B/fault.exe' $i" || true; done > "$B/fault.out" 2>&1
+    if grep '^the last\|^exit' "$B/fault.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/fault.got"; then echo "ok   fault  $(grep -c '^fault: ' "$B/fault.out") faults"
+    else echo "FAIL fault"; cat "$B/fault.got" "$B/fault.out"; return 1; fi
+}
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_threads one_files one_fault
 export B G LOW HIGH CASES
-{ echo one_prog; echo one_copy; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+{ echo one_prog; echo one_copy; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'
