@@ -78,7 +78,12 @@ static block_t *block(const void *p) {
     if ((uintptr_t)p < HEAP_LO || (uintptr_t)p >= HEAP_HI || !(b->size & 1)) { sayf("heap: %x is not a block\n", (uint32_t)(uintptr_t)p); quit(5); }
     return b;
 }
-void plat_free(void *p) { used -= block(p)->size &= ~1u; }
+void plat_free(void *p) {
+#ifdef POISON                                           /* whoever still reads it falls */
+    memset(p, 0xdd, block(p)->want);
+#endif
+    used -= block(p)->size &= ~1u;
+}
 uint32_t plat_size(const void *p) { return block(p)->want; }
 uint32_t plat_memory(uint32_t *left) {
     *left = 0;

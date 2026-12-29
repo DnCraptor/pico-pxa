@@ -3,6 +3,7 @@
 
     tools/cepe.py -o hello.exe hello.c              linked at 0x00010000, no relocations (usual on CE)
     tools/cepe.py -o hello.exe --reloc hello.c      with relocations: it can be loaded anywhere
+    tools/cepe.py -o hello.exe --rc hello.rc hello.c        with resources (needs MinGW's windres)
 
 Whatever the sources leave undefined is imported from COREDLL.dll by ordinal (coredll_ord.h),
 or by name if its ordinal is not known.
@@ -14,6 +15,7 @@ import argparse, os, re, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CC = 'arm-none-eabi-'
+RC = 'x86_64-w64-mingw32-windres'
 BASE = 0x10000
 
 LD = '''
@@ -74,6 +76,53 @@ class Elf:
         return out
 
 
+def resources(name, rva):
+    """The section .rsrc: directories for the kind, the name and the language of each."""
+    d, tree, at = open(name, 'rb').read(), {}, 0
+    while at < len(d):
+        size, head = struct.unpack_from('<II', d, at)
+        o, key = at + 8, []
+        for _ in range(2):
+            v, w = struct.unpack_from('<HH', d, o)
+            if v == 0xffff:
+                key.append((1, w))
+                o += 4
+            else:
+                n = o
+                while d[n:n + 2] != b'\0\0':
+                    n += 2
+                key.append((0, d[o:n].decode('utf-16-le').upper()))
+                o = n + 2
+        lang, = struct.unpack_from('<H', d, ((o + 3) & ~3) + 6)
+        if size:
+            tree.setdefault(key[0], {}).setdefault(key[1], {})[1, lang] = d[at + head:at + head + size]
+        at = (at + head + size + 3) & ~3
+    out, data = bytearray(), []
+
+    def put(node):
+        here = len(out)
+        out.extend(struct.pack('<IIHHHH', 0, 0, 0, 0, sum(not k[0] for k in node), sum(k[0] for k in node)) + bytes(8 * len(node)))
+        for i, k in enumerate(sorted(node)):
+            v = k[1]
+            if not k[0]:
+                v = len(out) | 1 << 31
+                out.extend(struct.pack('<H', len(k[1])) + k[1].encode('utf-16-le'))
+                out.extend(bytes(-len(out) % 4))
+            if isinstance(node[k], dict):
+                to = put(node[k]) | 1 << 31
+            else:
+                to = len(out)
+                data.append((to, node[k]))
+                out.extend(bytes(16))
+            struct.pack_into('<II', out, here + 16 + i * 8, v, to)
+        return here
+    put(tree)
+    for to, b in data:
+        struct.pack_into('<II', out, to, rva + len(out), len(b))
+        out.extend(b + bytes(-len(b) % 4))
+    return bytes(out)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('-o', required=True)
@@ -81,6 +130,7 @@ def main():
     p.add_argument('--by-name', action='store_true', help='import by name, as cegcc does')
     p.add_argument('--entry', default='WinMainCRTStartup')
     p.add_argument('--cflags', default='')
+    p.add_argument('--rc', help='its resources')
     p.add_argument('src', nargs='+')
     a = p.parse_args()
     ords = {m[2]: int(m[1]) for m in re.finditer(r'^ORD\((\d+), (\w+)\)', open(HERE + '/../src/ce/coredll_ord.h').read(), re.M)}
@@ -98,6 +148,12 @@ def main():
         open(t + '/ld', 'w').write(LD % dict(entry=a.entry, base=BASE, import_bytes=size))
         run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=gnu', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
         e = Elf(t + '/a.elf')
+        end = sum(e.section('.bss')[:2])
+        rsrc = (end + 0xfff) & ~0xfff
+        if a.rc:
+            run(RC, '-O', 'res', a.rc, t + '/a.res')
+            res = resources(t + '/a.res', rsrc - BASE)
+            end = rsrc + len(res)
 
     text, rdata, data, bss = (e.section(s) for s in ('.text', '.rdata', '.data', '.bss'))
     imp = e.sym['__imports']
@@ -123,6 +179,9 @@ def main():
     dirs = [(0, 0)] * 16
     dirs[1] = (imp - BASE, 40)
     dirs[12] = (iat - BASE, len(need) * 4)
+    if a.rc:
+        secs.append((b'.rsrc', (rsrc, len(res), res), 0x40000040))
+        dirs[2] = (rsrc - BASE, len(res))
     if a.reloc:
         pages, r = {}, bytearray()
         for w in sorted(e.abs32()):
@@ -130,7 +189,7 @@ def main():
         for page, l in pages.items():
             l += [0] * (len(l) & 1)
             r += struct.pack('<II', page - BASE, 8 + len(l) * 2) + struct.pack('<%dH' % len(l), *l)
-        va = (bss[0] + bss[1] + 0xfff) & ~0xfff
+        va = (end + 0xfff) & ~0xfff
         secs.append((b'.reloc', (va, len(r), r), 0x42000040))
         dirs[5] = (va - BASE, len(r))
 

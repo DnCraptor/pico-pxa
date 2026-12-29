@@ -9,7 +9,8 @@
  * compiler helpers: they differ between processors) were found out from how a program made with
  * Microsoft's compiler, ScummVM 0.9.1 for WinCE, uses them; the helpers
  * between those it uses stand in the order of their names. The rest of 1101-1142 stands between
- * these in the order of stdio.h; 22, 26, 178 and 380 are the one missing between their neighbours.
+ * these in the order of stdio.h; 22, 26, 178 and 380 are the one missing between their neighbours,
+ * and 662, 664, 666, 667, 674 and 681 those missing in the groups of the caret and the clipboard.
  */
 ORD(2, InitializeCriticalSection)
 ORD(3, DeleteCriticalSection)
@@ -305,20 +306,26 @@ ORD(658, CreateCaret)
 ORD(659, DestroyCaret)
 ORD(660, HideCaret)
 ORD(661, ShowCaret)
+ORD(662, SetCaretPos)
 ORD(663, GetCaretPos)
+ORD(664, SetCaretBlinkTime)
 ORD(665, GetCaretBlinkTime)
+ORD(666, DisableCaretSystemWide)
+ORD(667, EnableCaretSystemWide)
 ORD(668, OpenClipboard)
 ORD(669, CloseClipboard)
 ORD(670, GetClipboardOwner)
 ORD(671, SetClipboardData)
 ORD(672, GetClipboardData)
-ORD(673, RegisterClipboardFormat)
+ORD(673, RegisterClipboardFormatW)
+ORD(674, CountClipboardFormats)
 ORD(675, EnumClipboardFormats)
 ORD(676, GetClipboardFormatNameW)
 ORD(677, EmptyClipboard)
 ORD(678, IsClipboardFormatAvailable)
 ORD(679, GetPriorityClipboardFormat)
 ORD(680, GetOpenClipboardWindow)
+ORD(681, GetClipboardDataAlloc)
 ORD(682, SetCursor)
 ORD(683, LoadCursorW)
 ORD(684, CheckRadioButton)

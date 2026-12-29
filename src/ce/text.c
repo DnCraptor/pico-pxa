@@ -1,6 +1,7 @@
 /*
- * pico-pxa: text: one font of 8 x 16 dots, each character as wide as it is (or all 8 wide where a
- * program asks for a fixed pitch), larger by whole numbers. TrueType is for later.
+ * pico-pxa: text: two fonts, each character as wide as it is: 13 lines high, the system's, which is as
+ * wide as CE's Tahoma, and 16 lines (or all 8 dots wide where a program asks for a fixed pitch), which
+ * gets larger by whole numbers. TrueType is for later.
  * SPDX-License-Identifier: MIT
  */
 #include <string.h>
@@ -10,7 +11,7 @@
 typedef uint32_t u32;
 
 enum { TA_UPDATECP = 1, TA_RIGHT = 2, TA_CENTER = 6, TA_BOTTOM = 8, TA_BASELINE = 24 };
-enum { HEIGHT = 16, ASCENT = 12 };
+enum { HEIGHT = 16, ASCENT = 12, SMALL_HEIGHT = 13, SMALL_ASCENT = 10 };
 
 static u32 glyph_of(u32 c) {                    /* in code page 866 */
     static const WCHAR more[] = u"\u2591\u2592\u2593\u2502\u2524\u2561\u2562\u2556\u2555\u2563\u2551\u2557\u255d\u255c\u255b\u2510\u2514\u2534\u252c\u251c\u2500\u253c\u255e\u255f"
@@ -49,14 +50,18 @@ static void measure(void) {
         width_of[c] = (uint8_t)(r - l);
     }
 }
-typedef struct { u32 scale, bold; bool fixed; const logfont_t *f; } face_t;
+typedef struct { u32 scale, bold; bool fixed, small; int32_t height, ascent; const logfont_t *f; } face_t;
 static face_t face_of(const dc_t *d) {
     const logfont_t *f = &d->font->f;
     int32_t h = f->height < 0 ? -f->height + 2 : f->height;     /* < 0: without the line's upper margin */
     measure();
-    return (face_t){ h >= 28 ? (u32)(h + 4) / HEIGHT : 1, f->weight >= 600, (f->pitch & 3) == 1 || !ce_wide_compare(f->face, u"Courier", 7), f };
+    bool fixed = (f->pitch & 3) == 1 || !ce_wide_compare(f->face, u"Courier", 7), small = h < HEIGHT && !fixed;
+    int32_t k = h >= 28 ? (h + 4) / HEIGHT : 1;
+    return (face_t){ (u32)k, f->weight >= 600, fixed, small, small ? SMALL_HEIGHT : HEIGHT * k, small ? SMALL_ASCENT : ASCENT * k, f };
 }
-static int32_t advance(const face_t *f, u32 g) { return (int32_t)(((f->fixed ? 8 : (g - 0xb0 < 0x30 ? 8 : width_of[g] + 1u)) + f->bold) * f->scale); }
+static int32_t advance(const face_t *f, u32 g) {
+    return (int32_t)(((f->small ? ce_font_small_width[g] : f->fixed || g - 0xb0 < 0x30 ? 8 : width_of[g] + 1u) + f->bold) * f->scale);
+}
 
 int32_t gdi_text_width(dc_t *d, const WCHAR *s, u32 n) {
     face_t f = face_of(d);
@@ -66,15 +71,16 @@ int32_t gdi_text_width(dc_t *d, const WCHAR *s, u32 n) {
 }
 static void draw(dc_t *d, const face_t *f, int32_t x, int32_t y, u32 g, u32 rgb) {
     const uint8_t *rows = ce_font_8x16 + g * HEIGHT;
-    u32 l = f->fixed ? 0 : left_of[g], w = f->fixed ? 8 : width_of[g], k = f->scale;
+    u32 l = f->fixed ? 0 : left_of[g], w = f->fixed ? 8 : width_of[g], k = f->scale, lines = f->small ? SMALL_HEIGHT : HEIGHT;
+    if (f->small && !f->bold && !f->f->italic) { gdi_glyph(d, x, y, ce_font_small_width[g] + 1, SMALL_HEIGHT, (const uint8_t *)ce_font_small[g], 2, rgb); return; }
     if (k == 1 && !f->bold && !f->f->italic) {
         uint8_t moved[HEIGHT];
         for (u32 i = 0; i < HEIGHT; i++) moved[i] = rows[i] >> l;
         gdi_glyph(d, x, y, w, HEIGHT, moved, 1, rgb);
         return;
     }
-    for (u32 r = 0; r < HEIGHT; r++) {          /* runs of dots, k times larger */
-        u32 dots = rows[r] >> l, slant = f->f->italic ? (HEIGHT - 1 - r) * k / 4 : 0;
+    for (u32 r = 0; r < lines; r++) {           /* runs of dots, k times larger */
+        u32 dots = f->small ? ce_font_small[g][r] : (u32)rows[r] >> l, slant = f->f->italic ? (lines - 1 - r) * k / 4 : 0;
         if (f->bold) dots |= dots << 1;
         while (dots) {
             u32 a = (u32)__builtin_ctz(dots), n = (u32)__builtin_ctz(~(dots >> a));
@@ -93,12 +99,12 @@ static int32_t put(dc_t *d, int32_t x, int32_t y, const WCHAR *s, u32 n, u32 rgb
         if (g != ' ') draw(d, &f, at, y, g, rgb);
         at += dx ? dx[i] : advance(&f, g);
     }
-    if (f.f->underline) gdi_fill(d, &(rect_t){ x, y + (ASCENT + 1) * k, at, y + (ASCENT + 2) * k }, rgb);
-    if (f.f->strikeout) gdi_fill(d, &(rect_t){ x, y + 7 * k, at, y + 8 * k }, rgb);
+    if (f.f->underline) gdi_fill(d, &(rect_t){ x, y + f.ascent + k, at, y + f.ascent + 2 * k }, rgb);
+    if (f.f->strikeout) gdi_fill(d, &(rect_t){ x, y + f.height / 2 - k, at, y + f.height / 2 }, rgb);
     return at - x;
 }
 void gdi_text(dc_t *d, int32_t x, int32_t y, const WCHAR *s, u32 n, u32 rgb) { put(d, x, y, s, n, rgb, NULL); }
-static int32_t line_height(dc_t *d) { return (int32_t)(HEIGHT * face_of(d).scale); }
+int32_t gdi_text_height(dc_t *d) { return face_of(d).height; }
 
 u32 ce_ExtTextOutW(u32 hdc, int32_t x, int32_t y, u32 options, u32 rect, u32 text, u32 n, u32 distances) {
     enum { OPAQUE = 2, CLIPPED = 4 };
@@ -108,13 +114,13 @@ u32 ce_ExtTextOutW(u32 hdc, int32_t x, int32_t y, u32 options, u32 rect, u32 tex
     const int32_t *dx = distances ? G(const int32_t, distances) : NULL;
     const rect_t *r = rect ? G(const rect_t, rect) : NULL;
     if (n == ~0u) n = ce_wide_length(s);
-    int32_t w = 0, h = line_height(d);
+    int32_t w = 0, h = gdi_text_height(d);
     if (dx) for (u32 i = 0; i < n; i++) w += dx[i];
     else w = gdi_text_width(d, s, n);
     if (d->align & TA_UPDATECP) { x = d->at.x; y = d->at.y; }
     if ((d->align & TA_CENTER) == TA_CENTER) x -= w / 2;
     else if (d->align & TA_RIGHT) x -= w;
-    if ((d->align & TA_BASELINE) == TA_BASELINE) y -= ASCENT * h / HEIGHT;
+    if ((d->align & TA_BASELINE) == TA_BASELINE) y -= face_of(d).ascent;
     else if (d->align & TA_BOTTOM) y -= h;
     if (options & OPAQUE && r) gdi_fill(d, r, d->back);
     if (options & CLIPPED && r) gdi_clip_more(d, r);
@@ -140,7 +146,7 @@ u32 ce_GetTextExtentExPointW(u32 hdc, u32 text, u32 n, int32_t most, u32 fit, u3
         if (distances) G(int32_t, distances)[i] = w;
     }
     if (fit) *G(u32, fit) = fits;
-    if (size) *G(point_t, size) = (point_t){ w, (int32_t)(HEIGHT * f.scale) };
+    if (size) *G(point_t, size) = (point_t){ w, f.height };
     return 1;
 }
 u32 ce_GetTextMetricsW(u32 hdc, u32 to) {
@@ -149,7 +155,7 @@ u32 ce_GetTextMetricsW(u32 hdc, u32 to) {
     face_t f = face_of(d);
     int32_t k = (int32_t)f.scale;
     struct { int32_t height, ascent, descent, internal, external, average, max, weight, overhang, ax, ay; WCHAR first, last, none, gap; uint8_t italic, underline, strikeout, pitch, charset; } *m = G(void, to);
-    *m = (__typeof__(*m)){ HEIGHT * k, ASCENT * k, (HEIGHT - ASCENT) * k, 2 * k, 0, (f.fixed ? 8 : 7) * k, 8 * k + (int32_t)f.bold, f.bold ? 700 : 400, 0, 96, 96,
+    *m = (__typeof__(*m)){ f.height, f.ascent, f.height - f.ascent, 2 * k, 0, (f.fixed ? 8 : f.small ? 6 : 7) * k, (f.small ? 11 : 8) * k + (int32_t)f.bold, f.bold ? 700 : 400, 0, 96, 96,
         ' ', 0x44f, '?', ' ', f.f->italic, f.f->underline, f.f->strikeout, f.fixed ? 0 : 1, 0 };
     return 1;
 }
@@ -207,7 +213,7 @@ u32 ce_DrawTextW(u32 hdc, u32 text, u32 count, u32 rect, u32 flags) {
     const WCHAR *s = G(const WCHAR, text);
     rect_t *out = G(rect_t, rect), r = *out;
     u32 n = count == ~0u ? ce_wide_length(s) : count;
-    int32_t h = line_height(d), y = r.t, w = 0, lines = 0;
+    int32_t h = gdi_text_height(d), y = r.t, w = 0, lines = 0;
     line_t *l = plat_alloc(sizeof *l, 8);
     if (!l) return 0;
     if (flags & DT_SINGLELINE) flags &= ~(u32)DT_WORDBREAK;

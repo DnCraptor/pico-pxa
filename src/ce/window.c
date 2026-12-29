@@ -9,7 +9,7 @@
  */
 #include <string.h>
 
-#include "gwe_api.h"
+#include "control.h"
 
 typedef uint32_t u32;
 
@@ -20,6 +20,7 @@ enum { HWND_TOP = 0, HWND_BOTTOM = 1, HWND_TOPMOST = -1, HWND_NOTOPMOST = -2 };
 enum { CAPTION = 20, BUTTON = 16 };             /* the caption's height, its button's size */
 enum { WS_MAXIMIZE = 0x1000000 };
 static u32 fail(u32 error) { ce_last_error = error; return 0; }
+struct prop { struct prop *next; u32 number, data; WCHAR name[]; };
 
 window_t *desktop, *active, *focus, *capture;
 u32 layout;
@@ -113,13 +114,25 @@ u32 ce_GetClassNameW(u32 h, u32 to, u32 cap) { window_t *w = window_of(h); retur
 
 /* ---- what is visible ---- */
 
+/* A group box has nothing between its edges: what stands there is as visible as without it */
+static rect_t inside(const window_t *w) { return (rect_t){ w->rc.l + 2, w->rc.t + w->hollow, w->rc.r - 2, w->rc.b - 2 }; }
+static void cut(region_t *g, const window_t *s) {
+    if (!(s->style & WS_VISIBLE)) return;
+    if (!s->hollow) { region_rect(g, &s->rc, RGN_DIFF); return; }
+    const rect_t a = s->rc, i = inside(s);
+    region_rect(g, &(rect_t){ a.l, a.t, a.r, i.t }, RGN_DIFF);
+    region_rect(g, &(rect_t){ a.l, i.t, i.l, a.b }, RGN_DIFF);
+    region_rect(g, &(rect_t){ i.r, i.t, a.r, a.b }, RGN_DIFF);
+    region_rect(g, &(rect_t){ i.l, i.b, i.r, a.b }, RGN_DIFF);
+}
 void window_visible(const window_t *w, bool whole, region_t *g) {
     if (!window_shown(w)) { region_set(g, &(rect_t){ 0 }); return; }
     region_set(g, whole ? &w->rc : &w->client);
-    if (!whole || w == desktop) for (const window_t *c = w->child; c && g->n; c = c->next) if (c->style & WS_VISIBLE) region_rect(g, &c->rc, RGN_DIFF);
+    if (w->hollow) { rect_t i = inside(w); region_rect(g, &i, RGN_DIFF); }
+    if (!whole || w == desktop) for (const window_t *c = w->child; c && g->n; c = c->next) cut(g, c);
     for (const window_t *k = w; k != desktop && g->n; k = k->parent) {
         region_rect(g, &k->parent->client, RGN_AND);
-        for (const window_t *s = k->parent->child; s != k; s = s->next) if (s->style & WS_VISIBLE) region_rect(g, &s->rc, RGN_DIFF);
+        for (const window_t *s = k->parent->child; s != k; s = s->next) cut(g, s);
     }
 }
 /* g has to be painted again, in w and what is in it */
@@ -152,7 +165,11 @@ window_t *window_at(int32_t x, int32_t y) {
     while (w) {
         window_t *c = w->child;
         if (w != desktop && !rect_has(&w->client, x, y)) break;
-        for (; c; c = c->next) if (c->style & WS_VISIBLE && rect_has(&c->rc, x, y) && (w == desktop || !(c->style & WS_DISABLED))) break;
+        for (; c; c = c->next) {
+            if (!(c->style & WS_VISIBLE) || !rect_has(&c->rc, x, y) || (w != desktop && c->style & WS_DISABLED)) continue;
+            rect_t i = inside(c);
+            if (!c->hollow || !rect_has(&i, x, y)) break;
+        }
         if (!c) break;
         in = w = c;
         if (w->style & WS_DISABLED) break;
@@ -185,17 +202,21 @@ static void link_window(window_t *w, u32 after) {
 
 /* ---- frames ---- */
 
+static int32_t edge_of(u32 ex) { return ex & WS_EX_CLIENTEDGE ? 2 : ex & WS_EX_STATICEDGE ? 1 : 0; }
 static int32_t border(u32 style, u32 ex) {
-    return (style & WS_THICKFRAME || ex & WS_EX_DLGMODALFRAME || (style & WS_CAPTION) == WS_DLGFRAME ? 3 : style & WS_BORDER ? 1 : 0) + (ex & WS_EX_CLIENTEDGE ? 2 : 0);
+    return (style & WS_THICKFRAME || ex & WS_EX_DLGMODALFRAME || (style & WS_CAPTION) == WS_DLGFRAME ? 3 : style & WS_BORDER ? 1 : 0) + edge_of(ex);
 }
 static bool has_caption(u32 style) { return (style & WS_CAPTION) == WS_CAPTION && !(style & WS_CHILD); }
 static rect_t client_of(u32 style, u32 ex, const rect_t *r) {
     int32_t b = border(style, ex);
     rect_t c = { r->l + b, r->t + b + (has_caption(style) ? CAPTION : 0), r->r - b, r->b - b };
+    if (style & WS_VSCROLL && c.r - c.l >= SCROLL_SIZE) c.r -= SCROLL_SIZE;
+    if (style & WS_HSCROLL && c.b - c.t >= SCROLL_SIZE) c.b -= SCROLL_SIZE;
     if (c.r < c.l) c.r = c.l;
     if (c.b < c.t) c.b = c.t;
     return c;
 }
+rect_t window_frame_rect(const window_t *w) { return client_of(w->style & ~(u32)(WS_VSCROLL | WS_HSCROLL), w->ex, &w->rc); }
 u32 ce_AdjustWindowRectEx(u32 rect, u32 style, u32 menu, u32 ex) {
     rect_t *r = G(rect_t, rect);
     int32_t b = border(style, ex);
@@ -205,17 +226,28 @@ u32 ce_AdjustWindowRectEx(u32 rect, u32 style, u32 menu, u32 ex) {
 }
 static rect_t button_of(const rect_t *rc, int32_t b) { return (rect_t){ rc->r - b - BUTTON - 2, rc->t + b + 2, rc->r - b - 2, rc->t + b + 2 + BUTTON }; }
 static bool has_button(const window_t *w) { return has_caption(w->style) && w->style & WS_SYSMENU; }
+static bool has_ok(const window_t *w) { return has_caption(w->style) && w->ex & WS_EX_CAPTIONOKBTN; }
+static rect_t ok_of(const window_t *w, const rect_t *rc, int32_t b) { rect_t r = button_of(rc, b); return has_button(w) ? rect_moved(&r, -BUTTON - 2, 0) : r; }
+static void raised(dc_t *d, rect_t r) {         /* a small button */
+    gdi_fill(d, &r, 0xffffff);
+    gdi_fill(d, &(rect_t){ r.l + 1, r.t + 1, r.r, r.b }, 0);
+    gdi_fill(d, &(rect_t){ r.l + 1, r.t + 1, r.r - 1, r.b - 1 }, 0x808080);
+    gdi_fill(d, &(rect_t){ r.l + 1, r.t + 1, r.r - 2, r.b - 2 }, gdi_system_color(15));
+}
 
 static void draw_frame(window_t *w) {
     int32_t b = border(w->style, w->ex);
-    if (!b && !has_caption(w->style)) return;
+    if (!b && !has_caption(w->style) && !(w->style & (WS_VSCROLL | WS_HSCROLL))) return;
     dc_t *d = gdi_dc_new(w, true);
     if (!d || !gdi_dc(d->h)) return;
-    rect_t r = { 0, 0, w->rc.r - w->rc.l, w->rc.b - w->rc.t }, c = rect_moved(&w->client, -w->rc.l, -w->rc.t);
+    rect_t r = { 0, 0, w->rc.r - w->rc.l, w->rc.b - w->rc.t }, c = window_frame_rect(w);
     u32 h = d->h, face = gdi_system_color(15);
+    int32_t edge = edge_of(w->ex), outer = b - edge;
+    c = rect_moved(&c, -w->rc.l, -w->rc.t);
     region_rect(&d->clip, &w->client, RGN_DIFF);
     for (int32_t i = 0; i < b; i++) {
-        u32 light = i == 0 ? b == 1 ? 0 : face : i == 1 ? 0xffffff : face, dark = i == 0 ? 0 : i == 1 ? 0x808080 : face;
+        u32 light = i == 0 ? outer == 1 ? 0 : face : i == 1 ? 0xffffff : face, dark = i == 0 ? 0 : i == 1 ? 0x808080 : face;
+        if (i >= outer) { light = i == outer ? 0x808080 : 0; dark = i == outer ? 0xffffff : face; }
         gdi_fill(d, &(rect_t){ r.l + i, r.t + i, r.r - i, r.t + i + 1 }, light);
         gdi_fill(d, &(rect_t){ r.l + i, r.t + i, r.l + i + 1, r.b - i }, light);
         gdi_fill(d, &(rect_t){ r.l + i, r.b - i - 1, r.r - i, r.b - i }, dark);
@@ -226,16 +258,25 @@ static void draw_frame(window_t *w) {
         gdi_fill(d, &cap, gdi_system_color(active == w ? 2 : 3));
         if (has_button(w)) {
             rect_t x = button_of(&r, b);
-            gdi_fill(d, &x, face);
-            for (int32_t i = 0; i < 8; i++) for (int32_t k = 0; k < 2; k++) {
-                gdi_fill(d, &(rect_t){ x.l + 4 + i, x.t + 4 + i, x.l + 5 + i + k, x.t + 5 + i }, 0);
-                gdi_fill(d, &(rect_t){ x.r - 5 - i, x.t + 4 + i, x.r - 4 - i + k, x.t + 5 + i }, 0);
+            raised(d, x);
+            for (int32_t i = 0; i < 7; i++) {
+                gdi_fill(d, &(rect_t){ x.l + 4 + i, x.t + 4 + i, x.l + 6 + i, x.t + 5 + i }, 0);
+                gdi_fill(d, &(rect_t){ x.l + 10 - i, x.t + 4 + i, x.l + 12 - i, x.t + 5 + i }, 0);
             }
             cap.r = x.l - 2;
         }
+        if (has_ok(w)) {
+            rect_t x = ok_of(w, &r, b);
+            raised(d, x);
+            gdi_text(d, x.l + (BUTTON - gdi_text_width(d, u"ok", 2)) / 2, x.t + 1, u"ok", 2, 0);
+            cap.r = x.l - 2;
+        }
         region_rect(&d->clip, &(rect_t){ cap.l + w->rc.l, cap.t + w->rc.t, cap.r + w->rc.l, cap.b + w->rc.t }, RGN_AND);
-        if (w->text) gdi_text(d, cap.l + 4, cap.t + 2, w->text, ce_wide_length(w->text), gdi_system_color(active == w ? 9 : 19));
+        if (w->text) gdi_text(d, cap.l + 4, cap.t + (CAPTION - gdi_text_height(d)) / 2, w->text, ce_wide_length(w->text), gdi_system_color(active == w ? 9 : 19));
+        region_copy(&d->clip, &d->visible);
+        region_rect(&d->clip, &w->client, RGN_DIFF);
     }
+    scroll_draw(w, d);
     gdi_dc_free(gwe_get(h, OBJ_DC));
 }
 static void frame_again(window_t *w) {
@@ -269,6 +310,7 @@ static bool set_pos(u32 h, u32 after, int32_t x, int32_t y, int32_t cx, int32_t 
     if (rc.l == was.l && rc.t == was.t) flags |= SWP_NOMOVE;
     if (rc.r - rc.l == was.r - was.l && rc.b - rc.t == was.b - was.t) flags |= SWP_NOSIZE;
 
+    caret_off();
     window_visible(w, true, &old);
     if (!(flags & SWP_NOZORDER)) { unlink_window(w); link_window(w, after); }
     if (flags & SWP_SHOWWINDOW) w->style |= WS_VISIBLE;
@@ -302,6 +344,7 @@ static bool set_pos(u32 h, u32 after, int32_t x, int32_t y, int32_t cx, int32_t 
     region_free(&new);
     region_free(&part);
     region_free(&kept);
+    caret_on();
 
     if (!(flags & (SWP_NOZORDER | SWP_NOOWNERZORDER)) && after == HWND_TOP) {   /* what it owns stays above it */
         u32 owned[16], n = 0;
@@ -330,6 +373,9 @@ u32 ce_SetWindowPos(u32 h, u32 after, int32_t x, int32_t y, int32_t cx, int32_t 
     return 1;
 }
 u32 ce_MoveWindow(u32 h, int32_t x, int32_t y, int32_t w, int32_t cy, u32 repaint) { return ce_SetWindowPos(h, 0, x, y, w, cy, SWP_NOZORDER | SWP_NOACTIVATE | (repaint ? 0 : SWP_NOREDRAW)); }
+u32 ce_BeginDeferWindowPos(int32_t n) { return n < 0 ? 0 : 1; } /* each one moves at once */
+u32 ce_DeferWindowPos(u32 all, u32 h, u32 after, int32_t x, int32_t y, int32_t cx, int32_t cy, u32 flags) { return ce_SetWindowPos(h, after, x, y, cx, cy, flags) ? all : 0; }
+u32 ce_EndDeferWindowPos(u32 all) { return all != 0; }
 u32 ce_BringWindowToTop(u32 h) { return ce_SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
 
 /* ---- activation and focus ---- */
@@ -371,6 +417,7 @@ u32 ce_SetFocus(u32 h) {
     focus = w;
     if (old) gwe_send(old->h, WM_KILLFOCUS, h, 0);
     if (h && window_of(h) && focus == window_of(h)) gwe_send(h, WM_SETFOCUS, was, 0);
+    if (h && (w = window_of(h)) && focus == w) dialog_focus(w);
     return was;
 }
 u32 ce_GetFocus(void) { return focus ? focus->h : 0; }
@@ -473,12 +520,13 @@ u32 ce_CreateWindowExW(u32 ex, u32 class, u32 title, u32 style, int32_t x, int32
     w->style = style & ~(u32)WS_VISIBLE;
     w->ex = ex;
     w->id = style & WS_CHILD ? menu : 0;
+    w->menu = style & WS_CHILD ? 0 : menu;
     w->instance = instance;
     w->proc = k->proc;
     w->thread = ce_thread_self();
     w->rc = (rect_t){ p->client.l + x, p->client.t + y, p->client.l + x + cx, p->client.t + y + cy };
     w->client = client_of(style, ex, &w->rc);
-    if (title && (title >> 16)) w->text = copied(G(const WCHAR, title));
+    if (title >> 16 && *G(const WCHAR, title) != 0xffff) w->text = copied(G(const WCHAR, title));       /* else a resource's number: static_proc() */
     k->windows++;
     link_window(w, style & WS_CHILD ? HWND_BOTTOM : ex & WS_EX_TOPMOST ? (u32)HWND_TOPMOST : HWND_TOP);
 
@@ -508,7 +556,10 @@ static void free_window(window_t *w, bool quiet) {
     if (focus == w) focus = NULL;
     if (capture == w) capture = NULL;
     if (active == w) active = NULL;
+    caret_window_gone(h);
     if (w->own) { w->own->wnd = NULL; gdi_dc_free(w->own); }
+    if (w->bars) plat_free(w->bars);
+    while (w->props) { struct prop *k = w->props; w->props = k->next; plat_free(k); }
     gdi_window_gone(w);
     for (window_t *o = desktop->child; o; o = o->next) if (o->owner == w) o->owner = NULL;
     unlink_window(w);
@@ -521,11 +572,13 @@ static void free_window(window_t *w, bool quiet) {
 }
 static void hide_now(window_t *w) {             /* with no word to it */
     region_t g = { 0 };
+    caret_off();
     window_visible(w, true, &g);
     w->style &= ~(u32)WS_VISIBLE;
     layout++;
     damage(desktop, &g);
     region_free(&g);
+    caret_on();
 }
 u32 ce_DestroyWindow(u32 h) {
     window_t *w = window_of(h);
@@ -590,7 +643,7 @@ window_t *window_to_paint(u32 thread) {
     return NULL;
 }
 
-typedef struct { u32 hdc, erase; rect_t rc; u32 restore, inc; uint8_t reserved[32]; } PAINTSTRUCT;
+typedef paint_t PAINTSTRUCT;                    /* restore: the caret was taken away */
 u32 ce_BeginPaint(u32 h, u32 ps) {
     window_t *w = window_of(h);
     PAINTSTRUCT *p = G(PAINTSTRUCT, ps);
@@ -598,6 +651,8 @@ u32 ce_BeginPaint(u32 h, u32 ps) {
     if (w->frame) { w->frame = false; gwe_send(h, WM_NCPAINT, 1, 0); if (!(w = window_of(h))) return 0; }
     dc_t *d = w->own ? w->own : gdi_dc_new(w, false);
     if (!d) return 0;
+    bool caret = caret_in(w);
+    if (caret) caret_off();
     gdi_dc(d->h);                               /* where it is; then only what is to be painted */
     gdi_paint_begins(d, &w->update);
     region_set(&w->update, &(rect_t){ 0 });
@@ -608,12 +663,14 @@ u32 ce_BeginPaint(u32 h, u32 ps) {
     memset(p, 0, sizeof *p);
     p->hdc = hdc;
     p->rc = box;
+    p->restore = caret;
     if (erase) p->erase = !gwe_send(h, WM_ERASEBKGND, hdc, 0);
     return gwe_get(hdc, OBJ_DC) ? hdc : 0;
 }
 u32 ce_EndPaint(u32 h, u32 ps) {
     dc_t *d = gwe_get(G(PAINTSTRUCT, ps)->hdc, OBJ_DC);
     (void)h;
+    if (G(PAINTSTRUCT, ps)->restore) { G(PAINTSTRUCT, ps)->restore = 0; caret_on(); }
     if (!d) return 1;
     if (d->wnd && d->wnd->own == d) { d->painting = false; d->seen = layout - 1; }
     else gdi_dc_free(d);
@@ -807,6 +864,38 @@ u32 ce_SetWindowLongW(u32 h, int32_t i, u32 v) {
     return old;
 }
 
+/* Properties: a value under a name, or under a number */
+static struct prop **prop_place(window_t *w, u32 name) {
+    struct prop **p = &w->props;
+    while (*p && (name >> 16 ? (*p)->number != 0 || ce_wide_compare((*p)->name, G(const WCHAR, name), ~0u) != 0 : (*p)->number != name)) p = &(*p)->next;
+    return p;
+}
+u32 ce_SetPropW(u32 h, u32 name, u32 data) {
+    window_t *w = window_of(h);
+    if (!w || !name) return 0;
+    struct prop **p = prop_place(w, name), *k = *p;
+    if (!k) {
+        u32 n = name >> 16 ? (ce_wide_length(G(const WCHAR, name)) + 1) * 2 : 0;
+        if (!(k = *p = plat_alloc(sizeof *k + n, 8))) return fail(ERROR_NOT_ENOUGH_MEMORY);
+        k->next = NULL;
+        k->number = name >> 16 ? 0 : name;
+        if (n) memcpy(k->name, G(const WCHAR, name), n);
+    }
+    k->data = data;
+    return 1;
+}
+u32 ce_GetPropW(u32 h, u32 name) { window_t *w = window_of(h); const struct prop *k = w ? *prop_place(w, name) : NULL; return k ? k->data : 0; }
+u32 ce_RemovePropW(u32 h, u32 name) {
+    window_t *w = window_of(h);
+    struct prop **p = w ? prop_place(w, name) : NULL, *k = p ? *p : NULL;
+    if (!k) return 0;
+    u32 data = k->data;
+    *p = k->next;
+    plat_free(k);
+    return data;
+}
+u32 ce_SetAssociatedMenu(u32 h, u32 menu) { window_t *w = window_of(h); if (w) w->menu = menu; return w != NULL; }
+u32 ce_GetAssociatedMenu(u32 h) { window_t *w = window_of(h); return w ? w->menu : 0; }
 u32 ce_SetWindowTextW(u32 h, u32 s) { return gwe_send(h, WM_SETTEXT, 0, s); }
 u32 ce_GetWindowTextW(u32 h, u32 to, u32 cap) { if (cap) G(WCHAR, to)[0] = 0; return gwe_send(h, WM_GETTEXT, cap, to); }
 u32 ce_GetWindowTextLengthW(u32 h) { return gwe_send(h, WM_GETTEXTLENGTH, 0, 0); }
@@ -816,9 +905,11 @@ u32 ce_GetWindowTextLengthW(u32 h) { return gwe_send(h, WM_GETTEXTLENGTH, 0, 0);
 static u32 hit_test(const window_t *w, int32_t x, int32_t y) {
     if (rect_has(&w->client, x, y)) return HTCLIENT;
     if (!rect_has(&w->rc, x, y)) return HTNOWHERE;
-    rect_t b = button_of(&w->rc, border(w->style, w->ex));
+    rect_t b = button_of(&w->rc, border(w->style, w->ex)), ok = ok_of(w, &w->rc, border(w->style, w->ex)), in = window_frame_rect(w);
     if (has_button(w) && rect_has(&b, x, y)) return HTCLOSE;
-    return has_caption(w->style) && y < w->client.t && y >= w->client.t - CAPTION && x >= w->client.l && x < w->client.r ? HTCAPTION : 18;     /* HTBORDER */
+    if (has_ok(w) && rect_has(&ok, x, y)) return HTOK;
+    if (rect_has(&in, x, y)) return x >= w->client.r && y >= w->client.b ? HTBORDER : x >= w->client.r ? HTVSCROLL : HTHSCROLL;
+    return has_caption(w->style) && y < in.t && y >= in.t - CAPTION && x >= in.l && x < in.r ? HTCAPTION : HTBORDER;
 }
 /* The caption is held: the window follows until the button is up */
 static void drag(u32 h, u32 at) {
@@ -826,21 +917,29 @@ static void drag(u32 h, u32 at) {
     int32_t dx = (int16_t)at - w->rc.l, dy = (int16_t)(at >> 16) - w->rc.t;
     msg_t m;
     ce_SetCapture(h);
-    while (window_of(h) && capture == window_of(h) && ce_GetMessageW((u32)(uintptr_t)&m, 0, 0, 0)) {
+    while (window_of(h) && capture == window_of(h)) {
+        if (!ce_GetMessageW((u32)(uintptr_t)&m, 0, 0, 0)) { ce_PostQuitMessage(m.wparam); break; }
         if (m.message == WM_LBUTTONUP) break;
         if (m.message == WM_MOUSEMOVE && m.hwnd == h) ce_SetWindowPos(h, 0, m.pt.x - dx, m.pt.y - dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         else ce_DispatchMessageW((u32)(uintptr_t)&m);
     }
     ce_ReleaseCapture();
 }
+static u32 colors(u32 hdc, u32 text, u32 back) { ce_SetTextColor(hdc, ce_GetSysColor(text)); ce_SetBkColor(hdc, ce_GetSysColor(back)); return ce_GetSysColorBrush(back); }
 u32 ce_DefWindowProcW(u32 h, u32 message, u32 wparam, u32 lparam) {
     window_t *w = window_of(h);
     if (!w) return 0;
     switch (message) {
     case WM_NCHITTEST: return hit_test(w, (int16_t)lparam, (int16_t)(lparam >> 16));
     case WM_NCPAINT: draw_frame(w); return 0;
-    case WM_NCLBUTTONDOWN: if (wparam == HTCAPTION) drag(h, lparam); return 0;
-    case WM_NCLBUTTONUP: if (wparam == HTCLOSE) gwe_post(h, WM_CLOSE, 0, 0); return 0;
+    case WM_NCLBUTTONDOWN: case WM_NCLBUTTONDOWN + 2:           /* also a double click */
+        if (wparam == HTCAPTION) drag(h, lparam);
+        else if (wparam == HTHSCROLL || wparam == HTVSCROLL) scroll_track(h, wparam == HTVSCROLL, (int16_t)lparam, (int16_t)(lparam >> 16));
+        return 0;
+    case WM_NCLBUTTONUP:
+        if (wparam == HTCLOSE) gwe_post(h, WM_CLOSE, 0, 0);
+        else if (wparam == HTOK) gwe_post(h, WM_COMMAND, 1, 0); /* IDOK */
+        return 0;
     case WM_ERASEBKGND: {
         dc_t *d = gdi_dc(wparam);
         brush_t *b = w->cls->background ? gdi_brush(w->cls->background) : NULL;
@@ -880,8 +979,8 @@ u32 ce_DefWindowProcW(u32 h, u32 message, u32 wparam, u32 lparam) {
         return 0;
     case WM_SYSKEYDOWN: if (wparam == 0x73) gwe_post(window_root(w)->h, WM_CLOSE, 0, 0); return 0;       /* Alt+F4 */
     case WM_MOUSEWHEEL: return w->style & WS_CHILD ? gwe_send(w->parent->h, message, wparam, lparam) : 0;
-    case WM_CTLCOLORDLG - 4: case WM_CTLCOLORDLG - 3: case WM_CTLCOLORDLG - 2: return ce_GetStockObject(0);     /* a message box, an edit, a list box */
-    case WM_CTLCOLORDLG - 1: case WM_CTLCOLORDLG: case WM_CTLCOLORDLG + 1: case WM_CTLCOLORDLG + 2: return ce_GetSysColorBrush(15);
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: return colors(wparam, COLOR_WINDOWTEXT, COLOR_WINDOW);
+    case WM_CTLCOLOREDIT - 1: case WM_CTLCOLORBTN: case WM_CTLCOLORDLG: case WM_CTLCOLORSCROLLBAR: case WM_CTLCOLORSTATIC: return colors(wparam, COLOR_BTNTEXT, COLOR_BTNFACE);
     default: return 0;
     }
 }
@@ -973,6 +1072,7 @@ bool gwe_start(void) {
     if (!desktop) { started = -1; plat_debug("[ce] no memory for the screen\n"); return false; }
     messages_init();
     gwe_cursor(1);
+    controls_start();
     return true;
 }
 void gwe_thread_ends(u32 thread) {
@@ -983,6 +1083,9 @@ void gwe_end(void) {                            /* the memory goes with the prog
     if (started > 0) gdi_end();
     resources_end();
     messages_end();
+    caret_end();
+    clipboard_end();
+    menus_end();
     desktop = active = focus = capture = NULL;
     classes = NULL;
     last_atom = layout = 0;

@@ -47,7 +47,7 @@ static const void *data_of(u32 module, const entry_t *e) {
     const ce_module_t *m = ce_module_of(module);
     return m && e && e->rva + e->size <= m->size ? (const void *)(uintptr_t)(m->host + e->rva) : NULL;
 }
-static const void *load(u32 module, u32 name, u32 type, u32 *size) {
+const void *resource_load(u32 module, u32 name, u32 type, u32 *size) {
     const entry_t *e = find(module, name, type);
     if (e) *size = e->size;
     return data_of(module, e);
@@ -59,7 +59,7 @@ u32 ce_SizeofResource(u32 module, u32 e) { (void)module; return e ? G(const entr
 
 u32 ce_LoadStringW(u32 module, u32 id, u32 to, u32 cap) {
     u32 size = 0;
-    const WCHAR *s = load(module, (id >> 4 & 0xfff) + 1, RT_STRING, &size);
+    const WCHAR *s = resource_load(module, (id >> 4 & 0xfff) + 1, RT_STRING, &size);
     if (!s) return 0;
     for (u32 i = id & 15; i; i--) s += 1 + *s;
     if (!to || !cap) return (u32)(uintptr_t)(s + 1);            /* CE: the string itself, with no 0 at its end */
@@ -71,7 +71,7 @@ u32 ce_LoadStringW(u32 module, u32 id, u32 to, u32 cap) {
 
 u32 ce_LoadBitmapW(u32 module, u32 name) {
     u32 size = 0;
-    const void *p = load(module, name, RT_BITMAP, &size);
+    const void *p = resource_load(module, name, RT_BITMAP, &size);
     return p ? gdi_bitmap_from_dib(p, size) : 0;
 }
 
@@ -87,8 +87,9 @@ static u32 new_icon(icon_t i) {
     return p->h;
 }
 static u32 standard[2];                         /* the arrow, the wait sign */
+static u32 icons[5];                            /* own_icon()'s */
 static u32 cursor_now;
-void resources_end(void) { standard[0] = standard[1] = cursor_now = 0; }
+void resources_end(void) { standard[0] = standard[1] = cursor_now = 0; memset(icons, 0, sizeof icons); }
 static u32 icon_from(const void *data, u32 size) {              /* a DIB with twice the height: the colours, then the mask */
     u32 head[10], bytes = size;
     if (size < 40) return 0;
@@ -108,7 +109,7 @@ static u32 icon_from(const void *data, u32 size) {              /* a DIB with tw
 }
 static u32 load_icon(u32 module, u32 name, int32_t want) {      /* of a group the one that fits best */
     u32 size = 0, id = 0, best = ~0u;
-    const uint8_t *g = load(module, name, RT_GROUP_ICON, &size);
+    const uint8_t *g = resource_load(module, name, RT_GROUP_ICON, &size);
     if (!g) return 0;
     for (u32 i = 0; i < *(const uint16_t *)(g + 4) && 6 + (i + 1) * 14 <= size; i++) {
         const uint8_t *e = g + 6 + i * 14;
@@ -116,10 +117,42 @@ static u32 load_icon(u32 module, u32 name, int32_t want) {      /* of a group th
         u32 bad = (u32)(off < 0 ? -off * 2 : off) * 64 + (32 - e[6]);
         if (bad < best) { best = bad; id = e[12] | (u32)e[13] << 8; }
     }
-    const void *p = load(module, id, RT_ICON, &size);
+    const void *p = resource_load(module, id, RT_ICON, &size);
     return p ? icon_from(p, size) : 0;
 }
-u32 ce_LoadIconW(u32 module, u32 name) { return load_icon(module, name, 32); }
+/* The system's own ones, IDI_APPLICATION on: a window; a cross, a question mark, an exclamation mark, an i */
+static u32 own_icon(u32 which) {
+    enum { COLORS = 40, BITS = COLORS + 64, MASK = BITS + 512, ALL = MASK + 128 };
+    static const u32 fill[5] = { 0xffffff, 0xd00000, 0x2050d0, 0xffd000, 0x2050d0 };
+    uint8_t *p = plat_alloc(ALL, 8);
+    if (!p) return 0;
+    memset(p, 0, BITS + 512);
+    memset(p + MASK, 0xff, 128);
+    memcpy(p, (const u32[10]){ 40, 32, 64, 1 | 4u << 16, 0, 0, 0, 0, 0, 0 }, 40);
+    memcpy(p + COLORS, (const u32[4]){ 0, fill[which], 0xffffff, 0x000080 }, 16);
+    const uint8_t *mark = ce_font_8x16 + 16 * " x?!i"[which];
+    for (int32_t y = 0; y < 32; y++) for (int32_t x = 0; x < 32; x++) {
+        int32_t dx = 2 * x - 31, dy = 2 * y - 31, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, r = dx * dx + dy * dy, color = -1;
+        if (!which) { if (ay < 24) color = ax > 28 || ay > 21 ? 0 : y < 9 ? 3 : 1; }
+        else if (which == 3) { if (ax <= y) color = ax > y - 3 || y > 29 ? 0 : 1; }             /* a triangle */
+        else if (r < 960) color = r > 830 ? 0 : 1;
+        if (color == 1 && which == 1 && ax < 18 && ay < 18 && ax - ay < 6 && ay - ax < 6) color = 2;
+        int32_t gx = (x - 8) / 2, gy = (y - (which == 3 ? 5 : 3)) / 2;
+        if (color == 1 && which > 1 && x >= 8 && x < 24 && gy >= 0 && gy < 13 && mark[gy + 1] >> gx & 1) color = which == 3 ? 0 : 2;
+        if (color < 0) continue;
+        p[BITS + (31 - y) * 16 + x / 2] |= (uint8_t)(color << (x & 1 ? 0 : 4));
+        p[MASK + (31 - y) * 4 + x / 8] &= (uint8_t)~(0x80 >> (x & 7));
+    }
+    u32 h = icon_from(p, ALL);
+    plat_free(p);
+    return h;
+}
+u32 ce_LoadIconW(u32 module, u32 name) {
+    if (name - 32512 > 4) return load_icon(module, name, 32);
+    if (!gwe_start()) return 0;
+    if (!icons[name - 32512]) icons[name - 32512] = own_icon(name - 32512);
+    return icons[name - 32512];
+}
 u32 ce_LoadCursorW(u32 module, u32 name) {
     bool wait = !module && (name == 32514 || name == 32516 || name == 32650);
     if (!standard[wait]) standard[wait] = new_icon((icon_t){ .shape = wait ? 2 : 1, .w = 16, .hh = 16 });
@@ -134,6 +167,7 @@ u32 ce_DestroyIcon(u32 h) {
     icon_t *i = gwe_get(h, OBJ_CURSOR);
     if (!i) return fail(ERROR_INVALID_HANDLE);
     if (h == standard[0] || h == standard[1]) return 1;
+    for (u32 k = 0; k < 5; k++) if (h == icons[k]) return 1;
     if (i->color) ce_DeleteObject(i->color->h);
     if (i->mask) ce_DeleteObject(i->mask->h);
     if (cursor_now == h) cursor_now = 0;
@@ -195,7 +229,7 @@ static u32 new_keys(const uint8_t *p, u32 n, u32 each) {
     k->h = gwe_new(OBJ_ACCEL, k);
     return k->h;
 }
-u32 ce_LoadAcceleratorsW(u32 module, u32 name) { u32 size = 0; const void *p = load(module, name, RT_ACCELERATOR, &size); return p ? new_keys(p, size / 8, 8) : 0; }
+u32 ce_LoadAcceleratorsW(u32 module, u32 name) { u32 size = 0; const void *p = resource_load(module, name, RT_ACCELERATOR, &size); return p ? new_keys(p, size / 8, 8) : 0; }
 u32 ce_CreateAcceleratorTableW(u32 table, u32 n) { return new_keys(G(const uint8_t, table), n, 6); }
 u32 ce_DestroyAcceleratorTable(u32 h) { keys_t *k = gwe_get(h, OBJ_ACCEL); if (k) { gwe_drop(h); plat_free(k); } return k != NULL; }
 u32 ce_TranslateAcceleratorW(u32 h, u32 table, u32 msg) {

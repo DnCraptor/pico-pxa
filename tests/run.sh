@@ -9,7 +9,8 @@
 #   tests/run.sh sweep FILE            translates all of a program of Microsoft's compiler, runs nothing
 #   tests/run.sh bench                 host instructions run for one guest instruction
 #   tests/run.sh pxa                   builds the programs in ../PXA, for the SD card
-# Needs gcc-arm-none-eabi, newlib, qemu-user and qemu-system-arm.
+# Needs gcc-arm-none-eabi, newlib, qemu-user, qemu-system-arm and, for the resources of a program, windres of MinGW
+# (binutils-mingw-w64-x86-64).
 # SPDX-License-Identifier: MIT
 set -e -o pipefail
 MODE=; case "$1" in exe|sweep) MODE=$1; FILE=$(realpath "$2");; bench|pxa) MODE=$1;; esac
@@ -19,6 +20,7 @@ if [ "$MODE" = pxa ]; then
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
     exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c
+    exe dialog --rc ce/dialog.rc ce/dialog.c
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -48,8 +50,8 @@ esac
 build_elf & P1=$!
 build_ce ce & P2=$!
 # Threads change after some thousand instructions, a "millisecond" is 5050 long, the arena is small
-# and the program is stopped for the menus, with its files closed, again and again
-[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1 -DPAUSE_EVERY=61 -DROM_MOST=0x30000" & P3=$!
+# and the program is stopped for the menus, with its files closed, again and again; freed memory is overwritten
+[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1 -DPAUSE_EVERY=61 -DROM_MOST=0x30000 -DPOISON" & P3=$!
 wait $P1; wait $P2; wait $P3
 if [ -n "$MODE" ]; then
     # Rounds 2 to 5, so that starting and translating do not count. The timer: 50 instructions.
@@ -119,6 +121,10 @@ one_window() { # name harness [--reloc]
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/window.c && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep '^\[pointer\]\|^over' "$B/$1.out" | tr -d '\r' | paste -sd,)" = '[pointer] 1,[pointer] 0,over GAPI,[pointer] 1,over a window,[pointer] 0,over GAPI,[pointer] 1' ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
+one_dialog() { # name harness [--reloc]
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" --rc ce/dialog.rc ce/dialog.c && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
 one_wave() { # name harness [--reloc]: what it says itself, and what was heard
     rm -f "$B/$1.exe.wav"; touch "$B/$1.exe.wav"
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/wave.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
@@ -137,11 +143,12 @@ one_fault() { # the program ends, its file is closed, and the next one runs
     if grep '^the last\|^exit' "$B/fault.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/fault.got"; then echo "ok   fault  $(grep -c '^fault: ' "$B/fault.out") faults"
     else echo "FAIL fault"; cat "$B/fault.got" "$B/fault.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_wave
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_wave
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
+  echo one_dialog dialog ce; echo one_dialog dialog-hard hard; echo one_dialog dialog-hard-moved hard --reloc
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

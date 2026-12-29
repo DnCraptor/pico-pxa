@@ -875,6 +875,7 @@ static u32 set_point(u32 hdc, point_t *p, int32_t x, int32_t y, u32 old) {
 u32 ce_SetBrushOrgEx(u32 hdc, int32_t x, int32_t y, u32 old) { dc_t *d = gdi_dc(hdc); return d ? set_point(1, &d->brush_origin, x, y, old) : 0; }
 u32 ce_SetViewportOrgEx(u32 hdc, int32_t x, int32_t y, u32 old) { dc_t *d = gdi_dc(hdc); return d ? set_point(1, &d->viewport, x, y, old) : 0; }
 u32 ce_GetViewportOrgEx(u32 hdc, u32 to) { dc_t *d = gdi_dc(hdc); if (d) *G(point_t, to) = d->viewport; return d != NULL; }
+u32 ce_GetCurrentPositionEx(u32 hdc, u32 to) { dc_t *d = gdi_dc(hdc); if (d) *G(point_t, to) = d->at; return d != NULL; }
 u32 ce_MoveToEx(u32 hdc, int32_t x, int32_t y, u32 old) { dc_t *d = gdi_dc(hdc); return d ? set_point(1, &d->at, x, y, old) : 0; }
 
 u32 ce_GetDeviceCaps(u32 hdc, u32 what) {
@@ -949,6 +950,7 @@ u32 ce_StretchBlt(u32 hdc, int32_t x, int32_t y, int32_t w, int32_t h, u32 from,
     job_t j = { .code = rop >> 16 & 255 };
     return blit(hdc, x, y, w, h, from, sx, sy, sw, sh, &j);
 }
+u32 ce_InvertRect(u32 hdc, u32 r) { const rect_t *p = G(const rect_t, r); return ce_BitBlt(hdc, p->l, p->t, p->r - p->l, p->b - p->t, 0, 0, 0, 0x550009); }           /* DSTINVERT */
 u32 ce_PatBlt(u32 hdc, int32_t x, int32_t y, int32_t w, int32_t h, u32 rop) { return ce_BitBlt(hdc, x, y, w, h, 0, 0, 0, rop); }
 u32 ce_MaskBlt(u32 hdc, int32_t x, int32_t y, int32_t w, int32_t h, u32 from, int32_t sx, int32_t sy, u32 mask, int32_t mx, int32_t my, u32 rop) {
     bitmap_t *m = gwe_get(mask, OBJ_BITMAP);
@@ -1260,7 +1262,7 @@ void gdi_init(void) {
     static const u32 brush_colors[6] = { 0xffffff, 0xc0c0c0, 0x808080, 0x404040, 0, 0 }, pen_colors[3] = { 0xffffff, 0, 0 };
     for (u32 i = 0; i < 6; i++) { stock_brushes[i] = (brush_t){ .style = i == 5, .rgb = brush_colors[i] }; stock_brushes[i].h = gwe_new(OBJ_BRUSH, &stock_brushes[i]); }
     for (u32 i = 0; i < 3; i++) { stock_pens[i] = (pen_t){ .style = i == 2 ? 5 : 0, .width = 1, .rgb = pen_colors[i] }; stock_pens[i].h = gwe_new(OBJ_PEN, &stock_pens[i]); }
-    stock_font = (font_t){ .f = { .height = -13, .weight = 400, .face = u"Tahoma" } };
+    stock_font = (font_t){ .f = { .height = -12, .weight = 400, .face = u"Tahoma" } };
     stock_font.h = gwe_new(OBJ_FONT, &stock_font);
     static u32 dark;
     no_bitmap = (bitmap_t){ .s = { .bits = (uint8_t *)&dark, .stride = 4, .w = 1, .h = 1, .bpp = 1 } };

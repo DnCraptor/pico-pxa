@@ -9,14 +9,17 @@
  */
 #include <string.h>
 
-#include "gwe.h"
+#include "control.h"
 
 typedef uint32_t u32;
 
+#ifndef CE_COLD_BSS
+#define CE_COLD_BSS
+#endif
+
 enum { ERROR_NOT_ENOUGH_MEMORY = 8, ERROR_INVALID_PARAMETER = 87, ERROR_INVALID_THREAD_ID = 1444 };
 enum { FOREVER = -1, WAIT_TIMEOUT = 258, HWND_BROADCAST = 0xffff };
-enum { WM_CAPTURECHANGED = 0x215 };
-enum { VK_LBUTTON = 1, VK_RBUTTON, VK_MBUTTON = 4, VK_SHIFT = 0x10, VK_CONTROL, VK_MENU, VK_CAPITAL = 0x14, VK_NUMLOCK = 0x90, VK_LSHIFT = 0xa0 };
+enum { VK_LBUTTON = 1, VK_RBUTTON, VK_MBUTTON = 4, VK_CAPITAL = 0x14, VK_NUMLOCK = 0x90, VK_LSHIFT = 0xa0 };
 static u32 fail(u32 error) { ce_last_error = error; return 0; }
 
 /* ---- the queues ---- */
@@ -273,6 +276,11 @@ static int mouse_message(queue_t *q, const msg_t *e, msg_t *m, const filter_t *f
     if (!capture) {
         hit = gwe_send(h, WM_NCHITTEST, 0, two_words(e->pt.x, e->pt.y));
         if (!(w = window_of(h))) return -1;
+        while (hit == (u32)HTTRANSPARENT && w->parent != desktop && w->parent->thread == q->thread) {     /* what is under it */
+            h = w->parent->h;
+            hit = gwe_send(h, WM_NCHITTEST, 0, two_words(e->pt.x, e->pt.y));
+            if (!(w = window_of(h))) return -1;
+        }
         if (hit == (u32)HTTRANSPARENT) hit = HTCLIENT;
     }
     u32 message = WM_MOUSEMOVE, i = vk == VK_MBUTTON ? 2 : vk - 1;
@@ -301,7 +309,7 @@ static int mouse_message(queue_t *q, const msg_t *e, msg_t *m, const filter_t *f
         click.time = e->time;
         click.at = e->pt;
         window_t *top = window_root(w);
-        if (top != active) window_activate(top->h, 2);
+        if (top != active && !(top->ex & WS_EX_NOACTIVATE)) window_activate(top->h, 2);
     }
     if (!capture && window_of(h)) gwe_send(h, WM_SETCURSOR, h, two_words((int32_t)hit, (int32_t)message));
     return window_of(h) ? 1 : -1;
@@ -385,6 +393,7 @@ static bool next(queue_t *q, msg_t *m, const filter_t *f, bool remove) {
     q->fresh = false;
     serve(q);
     distribute();
+    caret_blink();
     for (u32 i = 0; i < q->posted.n; i++) if (wanted(f, q->posted.m[i].hwnd, q->posted.m[i].message)) {
         *m = q->posted.m[i];
         if (remove) take_out(&q->posted, i);
@@ -416,8 +425,9 @@ static bool next(queue_t *q, msg_t *m, const filter_t *f, bool remove) {
 }
 /* How long to wait for one: until a timer is due */
 static u32 patience(queue_t *q, u32 ms) {
-    u32 now = plat_ticks();
+    u32 now = plat_ticks(), blink = caret_blink();
     if (ms > plat_input_wait) ms = plat_input_wait;
+    if (ms > blink) ms = blink;
     for (timer_t *t = q->timers; t; t = t->next) {
         int32_t left = (int32_t)(t->due - now);
         if (left <= 0) return 0;
@@ -578,7 +588,7 @@ u32 ce_MapVirtualKeyW(u32 vk, u32 how) {
     return how == 2 ? c - 'a' < 26 ? c - 32 : c : how ? 0 : vk;                         /* a scan code: the VK itself */
 }
 
-static WCHAR *names[64];
+static WCHAR *names[64] CE_COLD_BSS;
 u32 ce_RegisterWindowMessageW(u32 name) {
     const WCHAR *s = G(const WCHAR, name);
     u32 i = 0, bytes = (ce_wide_length(s) + 1) * sizeof *s;
@@ -587,6 +597,37 @@ u32 ce_RegisterWindowMessageW(u32 name) {
     memcpy(names[i], s, bytes);
     return 0xc000 + i;
 }
+u32 ce_GetClipboardFormatNameW(u32 format, u32 to, int32_t cap) {
+    const WCHAR *s = format - 0xc000 < 64 ? names[format - 0xc000] : NULL;
+    int32_t n = 0;
+    if (!s || cap < 1) return fail(ERROR_INVALID_PARAMETER);
+    for (; s[n] && n < cap - 1; n++) G(WCHAR, to)[n] = s[n];
+    G(WCHAR, to)[n] = 0;
+    return (u32)n;
+}
+/* Atoms: numbers for names, from 0xd000 on; each is there until it has been deleted as often as added */
+static struct { WCHAR *name; u32 users; } atoms[64] CE_COLD_BSS;
+static u32 atom_of(u32 name) {
+    if (!(name >> 16)) return name;
+    for (u32 i = 0; i < 64; i++) if (atoms[i].name && !ce_wide_compare(atoms[i].name, G(const WCHAR, name), ~0u)) return 0xd000 + i;
+    return fail(2);                             /* ERROR_FILE_NOT_FOUND */
+}
+u32 ce_GlobalFindAtomW(u32 name) { return atom_of(name); }
+u32 ce_GlobalAddAtomW(u32 name) {
+    u32 a = atom_of(name), i = 0, bytes;
+    if (a) { if (a >= 0xd000) atoms[a - 0xd000].users++; return a; }
+    while (i < 64 && atoms[i].name) i++;
+    bytes = (ce_wide_length(G(const WCHAR, name)) + 1) * 2;
+    if (i == 64 || !(atoms[i].name = plat_alloc(bytes, 8))) return fail(ERROR_NOT_ENOUGH_MEMORY);
+    memcpy(atoms[i].name, G(const WCHAR, name), bytes);
+    atoms[i].users = 1;
+    return 0xd000 + i;
+}
+u32 ce_GlobalDeleteAtom(u32 a) {
+    if (a - 0xd000 < 64 && atoms[a - 0xd000].name && !--atoms[a - 0xd000].users) { plat_free(atoms[a - 0xd000].name); atoms[a - 0xd000].name = NULL; }
+    return 0;
+}
+u32 ce_GetDoubleClickTime(void) { return 500; }
 
 /* ---- what ends ---- */
 
@@ -634,4 +675,5 @@ void messages_init(void) {                      /* there is a screen now */
 void messages_end(void) {                       /* the memory goes with the program's */
     queues = NULL;
     memset(names, 0, sizeof names);
+    memset(atoms, 0, sizeof atoms);
 }

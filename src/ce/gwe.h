@@ -1,6 +1,6 @@
 /*
  * pico-pxa: what the parts of GWES share: windows (window.c), messages (message.c), drawing (gdi.c,
- * text.c), regions (region.c).
+ * text.c), regions (region.c). Menus, dialogs and controls share more: control.h.
  * SPDX-License-Identifier: MIT
  *
  * One program at a time has the screen, so the tree of windows, the focus and the clipboard are
@@ -36,7 +36,7 @@ uint32_t region_kind(const region_t *g);        /* NULLREGION 1, SIMPLEREGION 2,
 /* ---- handles of windows and drawing objects ---- */
 
 /* The kinds of GetObjectType(), then others */
-enum { OBJ_PEN = 1, OBJ_BRUSH, OBJ_DC, OBJ_PAL = 5, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_MEMDC = 10, OBJ_WINDOW = 32, OBJ_CURSOR, OBJ_ACCEL };
+enum { OBJ_PEN = 1, OBJ_BRUSH, OBJ_DC, OBJ_PAL = 5, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_MEMDC = 10, OBJ_WINDOW = 32, OBJ_CURSOR, OBJ_ACCEL, OBJ_MENU };
 uint32_t gwe_new(uint32_t kind, void *p);       /* 0: no more */
 void *gwe_get(uint32_t h, uint32_t kind);       /* NULL: it is none */
 void *gwe_any(uint32_t h, uint32_t *kind);
@@ -114,10 +114,14 @@ void gdi_draw_masked(dc_t *d, int32_t x, int32_t y, int32_t w, int32_t h, const 
 void gdi_init(void);
 void gdi_end(void);
 extern const uint8_t ce_font_8x16[4096];        /* code page 866 */
+extern const uint16_t ce_font_small[256][13];   /* also, each ce_font_small_width wide */
+extern const uint8_t ce_font_small_width[256];
 void gdi_text(dc_t *d, int32_t x, int32_t y, const WCHAR *s, uint32_t n, uint32_t rgb);     /* no background */
 int32_t gdi_text_width(dc_t *d, const WCHAR *s, uint32_t n);
+int32_t gdi_text_height(dc_t *d);
 
 void resources_end(void);
+const void *resource_load(uint32_t module, uint32_t name, uint32_t type, uint32_t *size);  /* NULL and the error */
 
 /* ---- window.c ---- */
 
@@ -128,6 +132,7 @@ typedef struct wclass {
     uint32_t bytes[];                           /* class_extra of them */
 } wclass_t;
 
+typedef struct { int32_t min, max, page, pos, track; bool off, dragged; } bar_t;         /* a scroll bar */
 typedef struct window {
     uint32_t h;
     struct window *parent, *child, *next, *owner;       /* children: the top one first */
@@ -137,8 +142,12 @@ typedef struct window {
     uint32_t thread;                            /* the handle of the one that made it; 0: the desktop */
     WCHAR *text;
     region_t update;                            /* on the screen: to be painted */
-    bool erase, frame, dying;                   /* its background, its frame; DestroyWindow has begun */
+    bool erase, frame, dying, dialog;           /* its background, its frame; DestroyWindow has begun; made by dialog.c */
+    uint8_t hollow;                             /* a group box: only its edge is there, at the top so many lines */
     dc_t *own;                                  /* CS_OWNDC */
+    bar_t *bars;                                /* scroll.c: two, or NULL */
+    uint32_t menu;                              /* SetAssociatedMenu's */
+    struct prop *props;                         /* SetProp's */
     uint32_t extra[];
 } window_t;
 
@@ -147,7 +156,7 @@ enum { WS_POPUP = (int)0x80000000, WS_CHILD = 0x40000000, WS_VISIBLE = 0x1000000
        WS_HSCROLL = 0x100000, WS_SYSMENU = 0x80000, WS_THICKFRAME = 0x40000, WS_EX_DLGMODALFRAME = 1, WS_EX_TOPMOST = 8,
        WS_EX_WINDOWEDGE = 0x100, WS_EX_CLIENTEDGE = 0x200, WS_EX_CAPTIONOKBTN = (int)0x80000000 };
 enum { CS_VREDRAW = 1, CS_HREDRAW = 2, CS_DBLCLKS = 8, CS_OWNDC = 0x20 };
-enum { HTTRANSPARENT = -1, HTNOWHERE = 0, HTCLIENT, HTCAPTION, HTCLOSE = 20 };
+enum { HTTRANSPARENT = -1, HTNOWHERE = 0, HTCLIENT, HTCAPTION, HTHSCROLL = 6, HTVSCROLL, HTBORDER = 18, HTCLOSE = 20, HTOK = 22 };
 
 extern window_t *desktop, *active, *focus, *capture;
 extern uint32_t layout;                         /* counts the changes of what is visible where */
@@ -161,6 +170,32 @@ bool window_needs_paint(uint32_t thread);
 window_t *window_to_paint(uint32_t thread);     /* the next one; draws frames first: that calls the program */
 void window_activate(uint32_t h, uint32_t how); /* WM_ACTIVATE's: 1, 2 by the mouse */
 void windows_thread_ends(uint32_t thread);
+rect_t window_frame_rect(const window_t *w);    /* its client area with the scroll bars */
+
+/* ---- scroll.c ---- */
+
+enum { SCROLL_SIZE = 13 };                      /* how thick a bar is */
+void scroll_draw(const window_t *w, dc_t *d);   /* the frame's bars */
+void scroll_track(uint32_t h, uint32_t which, int32_t x, int32_t y);    /* pressed there, on the screen; until the button is up */
+
+/* ---- dialog.c ---- */
+
+void dialog_focus(window_t *w);                 /* it has just got the focus */
+
+/* ---- caret.c ---- */
+
+/* The caret goes away while something changes on the screen; pairs, they may be one in the other */
+void caret_off(void);
+void caret_on(void);
+bool caret_in(const window_t *w);
+uint32_t caret_blink(void);                     /* the ms until it is due again; ~0: there is none */
+void caret_window_gone(uint32_t h);
+void caret_end(void);
+void clipboard_end(void);
+
+/* ---- menu.c ---- */
+
+void menus_end(void);
 
 /* ---- message.c ---- */
 

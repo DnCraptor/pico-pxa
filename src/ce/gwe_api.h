@@ -37,6 +37,54 @@ uint32_t ce_GetStockObject(uint32_t i);
 uint32_t ce_GetSysColorBrush(uint32_t i);
 uint32_t ce_SelectClipRgn(uint32_t hdc, uint32_t h);
 uint32_t ce_DeleteObject(uint32_t h);
+uint32_t ce_SelectObject(uint32_t hdc, uint32_t h);
+uint32_t ce_SetTextColor(uint32_t hdc, uint32_t v);             /* COLORREFs */
+uint32_t ce_SetBkColor(uint32_t hdc, uint32_t v);
+uint32_t ce_GetSysColor(uint32_t i);
+uint32_t ce_FillRect(uint32_t hdc, uint32_t r, uint32_t h);
+uint32_t ce_CreateFontIndirectW(uint32_t log);
+uint32_t ce_GetObjectW(uint32_t h, uint32_t bytes, uint32_t to);
+uint32_t ce_DrawIconEx(uint32_t hdc, int32_t x, int32_t y, uint32_t h, int32_t w, int32_t hh, uint32_t step, uint32_t brush, uint32_t flags);
+uint32_t ce_LoadIconW(uint32_t module, uint32_t name);
+uint32_t ce_LoadBitmapW(uint32_t module, uint32_t name);
+uint32_t ce_GetIconInfo(uint32_t h, uint32_t info);
+uint32_t ce_SetWindowPos(uint32_t h, uint32_t after, int32_t x, int32_t y, int32_t cx, int32_t cy, uint32_t flags);
+uint32_t ce_MoveWindow(uint32_t h, int32_t x, int32_t y, int32_t w, int32_t cy, uint32_t repaint);
+uint32_t ce_UpdateWindow(uint32_t h);
+uint32_t ce_SetCapture(uint32_t h);
+uint32_t ce_ReleaseCapture(void);
+uint32_t ce_SetTimer(uint32_t h, uint32_t id, uint32_t ms, uint32_t proc);
+uint32_t ce_KillTimer(uint32_t h, uint32_t id);
+uint32_t ce_GetWindow(uint32_t h, uint32_t which);
+uint32_t ce_GetDlgItem(uint32_t h, uint32_t id);
+uint32_t ce_SetWindowTextW(uint32_t h, uint32_t s);
+uint32_t ce_GetWindowTextW(uint32_t h, uint32_t to, uint32_t cap);
+uint32_t ce_CharUpperW(uint32_t s);                             /* a character, or a string's address */
+uint32_t ce_CharLowerW(uint32_t s);
+uint32_t ce_MultiByteToWideChar(uint32_t cp, uint32_t flags, uint32_t s, int n, uint32_t to, int cap);
+uint32_t ce_WideCharToMultiByte(uint32_t cp, uint32_t flags, uint32_t s, int n, uint32_t to, int cap, uint32_t def, uint32_t used);
+uint32_t ce_RegisterWindowMessageW(uint32_t name);
+uint32_t ce_LocalAlloc(uint32_t flags, uint32_t n);
+uint32_t ce_LocalFree(uint32_t p);
+uint32_t ce_LocalSize(uint32_t p);
+/* scroll.c */
+uint32_t ce_SetScrollInfo(uint32_t h, uint32_t which, uint32_t info, uint32_t redraw);
+uint32_t ce_GetScrollInfo(uint32_t h, uint32_t which, uint32_t info);
+uint32_t ce_ScrollWindowEx(uint32_t h, int32_t dx, int32_t dy, uint32_t scroll, uint32_t clip, uint32_t rgn, uint32_t rect, uint32_t flags);
+/* caret.c */
+uint32_t ce_CreateCaret(uint32_t h, uint32_t bitmap, int32_t w, int32_t hh);
+uint32_t ce_DestroyCaret(void);
+uint32_t ce_ShowCaret(uint32_t h);
+uint32_t ce_SetCaretPos(int32_t x, int32_t y);
+uint32_t ce_OpenClipboard(uint32_t h);
+uint32_t ce_CloseClipboard(void);
+uint32_t ce_EmptyClipboard(void);
+uint32_t ce_SetClipboardData(uint32_t format, uint32_t data);
+uint32_t ce_GetClipboardData(uint32_t format);
+/* dialog.c */
+uint32_t ce_DefDlgProcW(uint32_t h, uint32_t message, uint32_t wparam, uint32_t lparam);
+uint32_t ce_GetNextDlgGroupItem(uint32_t h, uint32_t c, uint32_t back);
+uint32_t ce_IsDialogMessageW(uint32_t h, uint32_t msg);
 
 /* wave.c, with threads */
 uint32_t ce_CreateThread(uint32_t security, uint32_t size, uint32_t fn, uint32_t arg, uint32_t flags, uint32_t id);
