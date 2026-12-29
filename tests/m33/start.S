@@ -11,9 +11,15 @@
     .word   fault           /* MemManage */
     .word   fault           /* BusFault */
     .word   fault           /* UsageFault */
-    .rept   57
+    .rept   7
     .word   dead
     .endr
+    .word   ce_isr_pendsv
+    .word   ce_isr_systick
+    .rept   48
+    .word   dead
+    .endr
+    .weak   ce_isr_pendsv, ce_isr_systick   /* xlat.elf has no threads */
     .text
     .thumb_func
     .global reset

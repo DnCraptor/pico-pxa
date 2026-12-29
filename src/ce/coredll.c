@@ -1,6 +1,6 @@
 /*
- * pico-pxa: the part of COREDLL.dll that needs neither threads nor windows: memory, strings,
- * formatting, time, the process. A first set, for console programs and a C runtime's start.
+ * pico-pxa: the part of COREDLL.dll that needs neither threads (thread.c) nor windows: memory,
+ * strings, formatting, time, the process. A first set, for console programs and a C runtime's start.
  * SPDX-License-Identifier: MIT
  */
 #include <stdio.h>
@@ -16,7 +16,8 @@ typedef uint32_t u32;
 
 /* What programs read at 0xFFFFC800: the pointer to the thread's TLS slots, then handles */
 static struct { u32 *tls; u32 sys[32]; u32 rest[223]; } kdata;
-static u32 tls[64], tls_used, last_error, stack_limit;
+ce_thread_data_t *ce_data;
+static uint64_t tls_used;
 static ce_module_t exe;
 static WCHAR exe_path[64], command_line[128];
 
@@ -29,28 +30,29 @@ void ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdli
     exe = *m;
     wcopy(exe_path, path, 64);
     wcopy(command_line, cmdline, 128);
-    memset(tls, 0, sizeof tls);
     tls_used = 0xf;                             /* the first four are the system's */
-    kdata.tls = tls;
-    kdata.sys[1] = 0x42;                        /* SH_CURTHREAD, SH_CURPROC: the ids */
-    kdata.sys[2] = 0x43;
+    ce_exe_stack = m->stack;
+    ce_threads_init(&kdata.sys[2]);             /* SH_CURPROC: in CE 5 an id is the handle */
     xlat_kdata = (u32)(uintptr_t)&kdata;
     xlat_kernel_hook = ce_kernel_call;
 }
 
-u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
-    u32 args[4] = { exe.base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
-    stack_limit = lo;
-    return (u32)xlat_run(exe.entry, hi, args);
+void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
+    ce_data = data;
+    kdata.tls = data->tls;
+    kdata.sys[1] = handle;                      /* SH_CURTHREAD */
 }
 
-void ce_ExitThread(u32 code) { xlat_exit(code); }
-u32 ce_TerminateProcess(u32 process, u32 code) { (void)process; xlat_exit(code); }
-u32 ce_GetLastError(void) { return last_error; }
-void ce_SetLastError(u32 e) { last_error = e; }
-u32 ce_GetModuleHandleW(u32 name) { return name ? (last_error = ERROR_MOD_NOT_FOUND, 0) : exe.base; }
+u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
+    u32 args[4] = { exe.base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
+    return ce_threads_run(exe.entry, lo, hi, args);
+}
+
+u32 ce_GetLastError(void) { return ce_last_error; }
+void ce_SetLastError(u32 e) { ce_last_error = e; }
+u32 ce_GetModuleHandleW(u32 name) { return name ? (ce_last_error = ERROR_MOD_NOT_FOUND, 0) : exe.base; }
 u32 ce_GetModuleFileNameW(u32 module, u32 to, u32 cap) {
-    if (module && module != exe.base) { last_error = ERROR_MOD_NOT_FOUND; return 0; }
+    if (module && module != exe.base) { ce_last_error = ERROR_MOD_NOT_FOUND; return 0; }
     if (!cap) return 0;
     wcopy(G(WCHAR, to), exe_path, cap);
     return wlen(G(WCHAR, to));
@@ -59,22 +61,16 @@ u32 ce_GetCommandLineW(void) { return (u32)(uintptr_t)command_line; }
 
 u32 ce_TlsCall(u32 op, u32 slot) {             /* 0: allocate, 1: free */
     if (op == 0) {
-        for (u32 i = 4; i < 32; i++) if (!(tls_used >> i & 1)) { tls_used |= 1u << i; tls[i] = 0; return i; }
+        for (u32 i = 4; i < 64; i++) if (!(tls_used >> i & 1)) { tls_used |= 1ull << i; ce_threads_clear_slot(i); return i; }
         return ~0u;
     }
-    if (slot < 4 || slot >= 32) return 0;
-    tls_used &= ~(1u << slot);
+    if (slot < 4 || slot >= 64) return 0;
+    tls_used &= ~(1ull << slot);
     return 1;
 }
-u32 ce_TlsGetValue(u32 slot) { last_error = slot < 64 ? 0 : ERROR_INVALID_PARAMETER; return slot < 64 ? tls[slot] : 0; }
-u32 ce_TlsSetValue(u32 slot, u32 v) { if (slot >= 64) return 0; tls[slot] = v; return 1; }
-
-/* One thread for now: a critical section only counts. With a scheduler: LDREX/STREX on it. */
-typedef struct { u32 count, owner, event, needtrap, contentions; } critical_t;
-void ce_InitializeCriticalSection(u32 cs) { memset(G(critical_t, cs), 0, sizeof(critical_t)); }
-void ce_DeleteCriticalSection(u32 cs) { (void)cs; }
-void ce_EnterCriticalSection(u32 cs) { critical_t *c = G(critical_t, cs); c->owner = kdata.sys[1]; c->count++; }
-void ce_LeaveCriticalSection(u32 cs) { critical_t *c = G(critical_t, cs); if (c->count && !--c->count) c->owner = 0; }
+u32 ce_TlsGetValue(u32 slot) { ce_last_error = slot < 64 ? 0 : ERROR_INVALID_PARAMETER; return slot < 64 ? ce_data->tls[slot] : 0; }
+u32 ce_TlsSetValue(u32 slot, u32 v) { if (slot >= 64) return 0; ce_data->tls[slot] = v; return 1; }
+u32 ce_FlushInstructionCache(u32 process, u32 p, u32 n) { (void)process; (void)p; (void)n; xlat_flush(); return 1; }
 
 /* ---- memory ---- */
 
@@ -193,7 +189,7 @@ u32 ce_MultiByteToWideChar(u32 cp, u32 flags, u32 s, int n, u32 to, int cap) {
     if (n < 0) n = (int)strlen((const char *)p) + 1;
     if (!cap) return (u32)n;
     WCHAR *q = G(WCHAR, to);
-    for (int i = 0; i < n; i++) { if (i >= cap) { last_error = ERROR_INSUFFICIENT_BUFFER; return 0; } q[i] = p[i]; }
+    for (int i = 0; i < n; i++) { if (i >= cap) { ce_last_error = ERROR_INSUFFICIENT_BUFFER; return 0; } q[i] = p[i]; }
     return (u32)n;
 }
 u32 ce_WideCharToMultiByte(u32 cp, u32 flags, u32 s, int n, u32 to, int cap, u32 def, u32 used) {
@@ -202,7 +198,7 @@ u32 ce_WideCharToMultiByte(u32 cp, u32 flags, u32 s, int n, u32 to, int cap, u32
     if (n < 0) n = (int)wlen(p) + 1;
     if (!cap) return (u32)n;
     uint8_t *q = G(uint8_t, to);
-    for (int i = 0; i < n; i++) { if (i >= cap) { last_error = ERROR_INSUFFICIENT_BUFFER; return 0; } q[i] = p[i] < 256 ? (uint8_t)p[i] : '?'; }
+    for (int i = 0; i < n; i++) { if (i >= cap) { ce_last_error = ERROR_INSUFFICIENT_BUFFER; return 0; } q[i] = p[i] < 256 ? (uint8_t)p[i] : '?'; }
     return (u32)n;
 }
 
@@ -389,7 +385,6 @@ u32 ce_MessageBoxW(u32 owner, u32 s, u32 title, u32 type) {     /* until there a
 /* ---- time, numbers ---- */
 
 u32 ce_GetTickCount(void) { return plat_ticks(); }
-void ce_Sleep(u32 ms) { plat_sleep(ms); }
 
 /* The C library's own qsort would need our callback to know the guest's: a heap sort, no recursion */
 void ce_qsort(u32 base, u32 n, u32 size, u32 cmp) {

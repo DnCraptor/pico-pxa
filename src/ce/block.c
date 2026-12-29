@@ -17,11 +17,14 @@
 #define PAST(p) ((uintptr_t)(p) + 0x04000000u)                              /* XIP_NOCACHE_NOALLOC */
 #define DROP(p) (*(volatile uint8_t *)((uintptr_t)(p) + 0x08000002u) = 0)   /* XIP_MAINTENANCE; 2: invalidate by address */
 #define IN_SRAM __attribute__((noinline, section(".time_critical.block")))  /* code in flash would share the cache and the bus */
+#define PASSED()
 #else                                           /* under qemu: a dropped line is lost */
 #define IN_PSRAM(p) ((uintptr_t)(p) >> 31)
 #define PAST(p) ((uintptr_t)(p))
 #define DROP(p) (((volatile uint32_t *)((uintptr_t)(p) & ~7u))[0] = ((volatile uint32_t *)((uintptr_t)(p) & ~7u))[1] = 0xdeadbeef)
 #define IN_SRAM __attribute__((noinline))
+uint32_t block_passed;                          /* copies that went this way */
+#define PASSED() block_passed++
 #endif
 
 typedef uint32_t __attribute__((aligned(1))) word_t;    /* LDR takes any address */
@@ -33,14 +36,12 @@ static __attribute__((always_inline)) inline void drop(uintptr_t d, uint32_t n) 
     __asm__ volatile("dmb" ::: "memory");
 }
 
-/* The two may overlap. */
+/* The two may overlap, or touch: a line that is dropped lies whole in the destination. */
 void IN_SRAM ce_copy(void *to, const void *from, uint32_t n) {
     static uint32_t part[64];                   /* in SRAM: long runs of reads, then of writes */
-    static bool taken;                          /* by a thread that was preempted here */
     uint8_t *d = to;
     const uint8_t *s = from;
-    if (n < LARGE || !IN_PSRAM(d) || (uintptr_t)s - (uintptr_t)d < n + 8 || (uintptr_t)d - (uintptr_t)s < n + 8 ||
-        __atomic_exchange_n(&taken, true, __ATOMIC_ACQUIRE)) {
+    if (n < LARGE || !IN_PSRAM(d) || (uintptr_t)s - (uintptr_t)d < n || (uintptr_t)d - (uintptr_t)s < n) {
         memmove(d, s, n);
         return;
     }
@@ -59,7 +60,7 @@ void IN_SRAM ce_copy(void *to, const void *from, uint32_t n) {
         lines -= k;
     }
     __asm__ volatile("dmb" ::: "memory");
-    __atomic_store_n(&taken, false, __ATOMIC_RELEASE);
+    PASSED();
 }
 
 void IN_SRAM ce_fill(void *to, uint32_t c, uint32_t n) {

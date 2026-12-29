@@ -65,7 +65,7 @@ if(VERSION_MINOR MATCHES "^[0-9]$")
 endif()
 set(FIRMWARE_VERSION "v${VERSION_MAJOR}.${VERSION_MINOR}")
 
-# The image's name, as in murm386: m2p2p-PXA-504MHz-1.65V-P168-v0.10. "p2p": it needs PSRAM ("p2"
+# The image's name, as in murm386: m2p2p-PXA-504MHz-1.65V-P168-v0.20. "p2p": it needs PSRAM ("p2"
 # is for images that run without it as well). The clocks are the board file's unless FRANK_CPU_MHZ, FRANK_VREG or FRANK_PSRAM_MHZ are given; at another CPU clock
 # murr takes 133 MHz for the PSRAM.
 file(READ ${FRANK_SDK_DIR}/boards/gen/boards.json BOARDS)
@@ -93,7 +93,7 @@ if(FRANK_CONSOLE STREQUAL "uart")
 endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/terminal.c src/ui.c src/card.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
+set(SOURCES src/main.c src/terminal.c src/ui.c src/card.c src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/pe.c src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
 set_source_files_properties(${SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
@@ -102,7 +102,7 @@ target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
 set_source_files_properties(src/xlat/xlat_rt.S PROPERTIES COMPILE_DEFINITIONS "XLAT_ASM_SECTION=.time_critical.xlat_rt")
 set(COLD "_COLD_BSS=__attribute__((section(\".psram_bss\")))")
 set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT${COLD}")
-set_source_files_properties(src/ce/coredll_tab.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
+set_source_files_properties(src/ce/coredll_tab.c src/ce/thread.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 
 target_link_libraries(pico_pxa frank_storage frank_video frank_input hardware_exception)
 target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}"

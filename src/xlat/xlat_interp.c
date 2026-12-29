@@ -17,7 +17,7 @@ static inline uint32_t ror32(uint32_t v, uint32_t n) { n &= 31; return n ? v >> 
 static inline uint32_t rd32(uint32_t a) { return *XLAT_PTR(const volatile uint32_t, a); }
 static inline void wr32(uint32_t a, uint32_t v) { *XLAT_PTR(volatile uint32_t, a) = v; }
 
-/* The accumulator belongs to the thread: the scheduler saves it. */
+/* The accumulator belongs to the thread: src/ce/thread.c saves it. */
 int64_t xlat_acc0;
 
 static bool xscale(xlat_regs_t *r, uint32_t w) {

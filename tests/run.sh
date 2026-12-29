@@ -16,7 +16,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
-    exe copy ce/copy.c
+    exe copy ce/copy.c; exe threads ce/threads.c
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -41,7 +41,9 @@ sweep) build_ce sweep -DXLAT_SWEEP; m33 sweep "$FILE"; exit;;
 esac
 build_elf & P1=$!
 build_ce ce & P2=$!
-wait $P1; wait $P2
+# Threads change after some thousand instructions, a "millisecond" is 5050 long, the arena is small
+[ -n "$MODE" ] || ARENA_KB=24 I="$I -UARENA_KB -DARENA_KB=24" build_ce hard "-DMS=101 -DCE_QUANTUM=1" & P3=$!
+wait $P1; wait $P2; wait $P3
 if [ -n "$MODE" ]; then
     # Rounds 2 to 5, so that starting and translating do not count. The timer: 50 instructions.
     for n in 1 5; do for at in low high; do
@@ -94,9 +96,15 @@ one_ce() { # a CE program (PE), against a text checked by hand
 }
 one_copy() { # large blocks: src/ce/block.c
     python3 ../tools/cepe.py -o "$B/copy.exe" ce/copy.c && m33 ce "$B/copy.exe" > "$B/copy.out" 2>&1 || true
-    if grep -q ': 0 bytes wrong' "$B/copy.out"; then echo "ok   copy  $(grep wrong "$B/copy.out")"; else echo "FAIL copy"; cat "$B/copy.out"; return 1; fi
+    if grep -q ': 0 bytes wrong' "$B/copy.out" && grep -q '^\[xlat\] 259 copies' "$B/copy.out"; then echo "ok   copy  $(grep wrong "$B/copy.out")"
+    else echo "FAIL copy"; cat "$B/copy.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy
+one_threads() { # name harness [--reloc]
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/threads.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_threads
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+  echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

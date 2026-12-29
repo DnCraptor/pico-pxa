@@ -11,6 +11,7 @@
 
 #include "frank/platform.h"
 #include "frank/storage.h"
+#include "hardware/clocks.h"
 #include "hardware/exception.h"
 #include "hardware/structs/mpu.h"
 #include "hardware/structs/scb.h"
@@ -25,27 +26,34 @@
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 5 ---- */
 
 #define ARENA_BYTES (128 * 1024)
-#define STACK_BYTES (64 * 1024)                 /* the default reserve of CE's linker */
 static uint8_t arena[ARENA_BYTES] __attribute__((aligned(8)));
 
 /* ---- the platform of src/ce ---- */
 
-/* A block: its malloc pointer, its size, then the data */
+/* The program's blocks: this, then the data. What it leaves behind is freed when it ends. */
+typedef struct block { struct block *next, **link; void *raw; uint32_t bytes; } block_t;
+static block_t *blocks;
 void *plat_alloc(uint32_t n, uint32_t align) {
     if (align < 8) align = 8;
     if (n > 0x02000000) return NULL;
-    uint8_t *raw = frank_psram_malloc(n + align + 8);
+    uint8_t *raw = frank_psram_malloc(n + align + sizeof(block_t));
     if (!raw) return NULL;
-    uint32_t *p = (uint32_t *)(((uintptr_t)raw + 8 + align - 1) & ~(uintptr_t)(align - 1));
-    p[-2] = (uint32_t)(uintptr_t)raw;
-    p[-1] = n;
-    return p;
+    block_t *b = (block_t *)(((uintptr_t)raw + sizeof(block_t) + align - 1) & ~(uintptr_t)(align - 1)) - 1;
+    *b = (block_t){ blocks, &blocks, raw, n };
+    if (blocks) blocks->link = &b->next;
+    blocks = b;
+    return b + 1;
 }
-void plat_free(void *p) { free((void *)(uintptr_t)((uint32_t *)p)[-2]); }
-uint32_t plat_size(const void *p) { return ((const uint32_t *)p)[-1]; }
+void plat_free(void *p) {
+    block_t *b = (block_t *)p - 1;
+    *b->link = b->next;
+    if (b->next) b->next->link = b->link;
+    free(b->raw);
+}
+uint32_t plat_size(const void *p) { return ((const block_t *)p - 1)->bytes; }
 void plat_debug(const char *s) { fputs(s, stdout); }
 uint32_t plat_ticks(void) { return to_ms_since_boot(get_absolute_time()); }
-void plat_sleep(uint32_t ms) { sleep_ms(ms); }
+uint32_t plat_tick_clocks(void) { return clock_get_hz(clk_sys) / 1000; }
 
 /* ---- memory protection: what no region covers is the program's low window ---- */
 
@@ -117,8 +125,7 @@ static bool file_read(void *file, uint32_t off, void *to, uint32_t n) {
     return f_lseek(file, off) == FR_OK && f_read(file, to, n, &got) == FR_OK && got == n;
 }
 
-/* The program has core 0 to itself: a timer keeps the watchdog quiet and looks at the keyboard
- * until threads exist. */
+/* The program has core 0 to itself: a timer keeps the watchdog quiet and looks at the keyboard. */
 static bool alive(repeating_timer_t *t) {
     (void)t;
     frank_watchdog_feed();
@@ -194,7 +201,8 @@ static void cmd_run(const char *line) {
     ce_error_t e = ce_load(&l, &m);
     f_close(&f);
     if (e != CE_OK) { printf("%s: cannot load, error %d\n", path, e); return; }
-    uint8_t *stack = plat_alloc(STACK_BYTES, 8);
+    uint32_t stack_bytes = ce_stack_size(m.stack);
+    uint8_t *stack = plat_alloc(stack_bytes, 8);
     if (stack) {
         printf("%s at %08lx (%08lx), %lu bytes, %lu imports missing\n", path, (unsigned long)m.host,
                (unsigned long)m.base, (unsigned long)m.size, (unsigned long)ce_missing_imports);
@@ -203,7 +211,7 @@ static void cmd_run(const char *line) {
         add_repeating_timer_ms(20, alive, NULL, &t);
         mpu_on(true);
         uint32_t t0 = time_us_32();
-        uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + STACK_BYTES, args, 5);
+        uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + stack_bytes, args, 5);
         t0 = time_us_32() - t0;
         mpu_on(false);
         cancel_repeating_timer(&t);
@@ -212,9 +220,8 @@ static void cmd_run(const char *line) {
                (unsigned long)s->dispatch_miss, (unsigned long)s->traps, (unsigned long)s->low_traps);
         printf("%lu regions, %lu -> %lu instructions, %lu arena bytes, %lu flushes\n", (unsigned long)s->regions,
                (unsigned long)s->guest_insns, (unsigned long)s->host_insns, (unsigned long)s->host_bytes, (unsigned long)s->flushes);
-        plat_free(stack);
     } else printf("no memory for the stack\n");
-    plat_free((void *)(uintptr_t)m.host);
+    while (blocks) plat_free(blocks + 1);
 }
 
 int main(void) {
@@ -229,6 +236,8 @@ int main(void) {
     xlat_init(arena, sizeof arena);
     xlat_set_native(XIP_BASE, XIP_BASE + PICO_FLASH_SIZE_BYTES);
     exception_set_exclusive_handler(MEMMANAGE_EXCEPTION, isr_low_window);
+    exception_set_exclusive_handler(PENDSV_EXCEPTION, ce_isr_pendsv);
+    exception_set_exclusive_handler(SYSTICK_EXCEPTION, ce_isr_systick);
 
     frank_watchdog_start(2000);
     frank_boot_ok();

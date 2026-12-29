@@ -26,10 +26,14 @@ enum { S_CTX = 16, S_L1 = 17, S_R12 = 18, S_U = 19, S_LR = 22 };    /* xlat_rt.S
 typedef struct { uint32_t guest, host; } pair_t;
 pair_t xlat_l1[1u << L1_BITS] __attribute__((aligned(8)));
 static pair_t l2[L2_SIZE] XLAT_COLD_BSS;
-static struct { uint32_t guest, host; } regions[MAX_REGIONS] XLAT_COLD_BSS;
-static uint32_t n_regions, n_l2;
-/* Instructions seen to use a low pointer: they get an address check from `since` on. */
-static struct { uint32_t guest, since; } checks[MAX_CHECKS] XLAT_COLD_BSS;
+/* checks: n_checks when it was made. With it, making a region again gives the same code. */
+typedef struct { uint32_t guest, host, end, checks; } region_t;
+static region_t regions[MAX_REGIONS] XLAT_COLD_BSS;             /* by address */
+static region_t kept[XLAT_STOPPED] XLAT_COLD_BSS;               /* the same: they outlived a flush */
+static uint32_t n_regions, n_kept, n_l2;
+/* Instructions seen to use a low pointer: they get an address check in regions made after the
+ * `nth` was found. */
+static struct { uint32_t guest, nth; } checks[MAX_CHECKS] XLAT_COLD_BSS;
 static uint32_t n_checks;
 
 xlat_stats_t xlat_stats;
@@ -37,8 +41,12 @@ bool (*xlat_trap_hook)(xlat_regs_t *r, uint32_t insn);
 xlat_low_t xlat_low;
 uint32_t xlat_kdata;
 uint32_t (*xlat_kernel_hook)(uint32_t guest);
+void (*volatile xlat_yield)(void);
+uint32_t (*xlat_stopped_hook)(uint32_t pc[XLAT_STOPPED]);
 
 static uint16_t *arena, *arena_end, *arena_p;
+static uint16_t *room;              /* the end of the free piece arena_p is in: a kept region or arena_end */
+static uint32_t next_kept;          /* the kept region at `room` */
 static uint32_t native_lo, native_hi;
 static struct { uint32_t lo, hi; } const_range[XLAT_CONST_RANGES];
 static uint32_t n_const;
@@ -57,6 +65,7 @@ typedef struct {
     t32_t e;
     uint32_t base;                  /* the entry's guest address */
     uint32_t at;                    /* the host address the code will run at */
+    uint32_t checks;                /* those that count: the first so many */
     uint32_t pc;                    /* the instruction being translated */
     uint32_t n;
     uint32_t gpc[MAX_INSNS];        /* guest address and host code of each */
@@ -89,16 +98,16 @@ static inline uint32_t fetch(uint32_t guest) { return *XLAT_PTR(const uint32_t, 
 static bool wants_check(const tr_t *t) {
     if (!xlat_low.size || !n_checks) return false;
     for (uint32_t i = t->pc >> 2 & (MAX_CHECKS - 1); checks[i].guest; i = (i + 1) & (MAX_CHECKS - 1))
-        if (checks[i].guest == t->pc) return checks[i].since <= t->at;
+        if (checks[i].guest == t->pc) return checks[i].nth <= t->checks;
     return false;
 }
-static bool add_check(uint32_t guest) {
-    if (n_checks >= MAX_CHECKS * 3 / 4) return false;
+/* false: a region with the first `have` checks had this one, or there is no room for it. */
+static bool add_check(uint32_t guest, uint32_t have) {
     uint32_t i = guest >> 2 & (MAX_CHECKS - 1);
-    while (checks[i].guest) { if (checks[i].guest == guest) return false; i = (i + 1) & (MAX_CHECKS - 1); }
+    for (; checks[i].guest; i = (i + 1) & (MAX_CHECKS - 1)) if (checks[i].guest == guest) return checks[i].nth > have;
+    if (n_checks >= MAX_CHECKS * 3 / 4) return false;
     checks[i].guest = guest;
-    checks[i].since = (uint32_t)(uintptr_t)arena_p;     /* regions made before it are as they were */
-    n_checks++;
+    checks[i].nth = ++n_checks;                         /* regions made before it are as they were */
     return true;
 }
 
@@ -162,7 +171,7 @@ static void exit_stub(tr_t *t, uint32_t target, uint16_t *site, uint32_t cond) {
     if (pad) *e->p++ = 0xbf00;
     exit_t *x = (exit_t *)(void *)e->p;
     x->target = target;
-    x->site = ((uint32_t)(uintptr_t)site - (uint32_t)(uintptr_t)arena) << 4 | cond;
+    x->site = ((uint32_t)(uintptr_t)site + e->away - (uint32_t)(uintptr_t)arena) << 4 | cond;
     e->p += 4;
     e->n = n;
     if (!t->dry) xlat_stats.exit_bytes += (uint32_t)((uint8_t *)e->p - (uint8_t *)head);
@@ -813,6 +822,7 @@ static bool make(tr_t *t, uint32_t guest, uint16_t *out, uint16_t *end, const ui
     t->at = (uint32_t)(uintptr_t)at;
     scan(t);
     e->p = out; e->end = end; e->n = 0; e->it = e->wide = e->full = false;
+    e->away = (uint32_t)(uintptr_t)at - (uint32_t)(uintptr_t)out;
     t->host[0] = out;
     t->n_fix = 0;
     t->known = 0;
@@ -948,10 +958,11 @@ static uint32_t find(uint32_t g) {
         if (l2[i].guest == g) return l2[i].host & ~1u;                  /* 1: taken back */
     return 0;
 }
-static void take_back(uint32_t g) {
+static void take_back(uint32_t g, uint32_t host) {
     for (uint32_t i = hash2(g); l2[i].host; i = (i + 1) & (L2_SIZE - 1))
-        if (l2[i].guest == g) l2[i].host = 1;
-    if (xlat_l1[hash1(g)].guest == g) xlat_l1[hash1(g)].guest = 1;
+        if (l2[i].guest == g && l2[i].host == host) l2[i].host = 1;
+    pair_t *p = &xlat_l1[hash1(g)];
+    if (p->guest == g && p->host == (host | 1)) p->guest = 1;
 }
 static void enter(uint32_t g, uint32_t host) {
     uint32_t i = hash2(g);
@@ -961,13 +972,69 @@ static void enter(uint32_t g, uint32_t host) {
     l2[i].host = host;
 }
 
+static const region_t *region_of(uint32_t host) {
+    for (uint32_t i = 0; i < n_kept; i++) if (host - kept[i].host < kept[i].end - kept[i].host) return &kept[i];
+    int lo = 0, hi = (int)n_regions - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        if (regions[m].host <= host) lo = m + 1; else hi = m - 1;
+    }
+    return hi >= 0 && host < regions[hi].end ? &regions[hi] : 0;
+}
+bool xlat_can_stop(uint32_t pc) {                       /* not in the runtime, nor in an API function's gate */
+    return pc - (uint32_t)(uintptr_t)arena < (uint32_t)((uintptr_t)arena_end - (uintptr_t)arena) && region_of(pc);
+}
+
+/* Translates a region again, into a buffer: to know where each instruction went, or to undo what
+ * was patched since. The halfwords it takes, 0: something is wrong. */
+static tr_t again XLAT_COLD_BSS;
+static uint16_t *again_at;
+static uint32_t redo(const region_t *r) {
+    static uint16_t buf[MAX_INSNS * 40] XLAT_COLD_BSS;
+    again_at = buf + (((uintptr_t)buf ^ r->host) & 2 ? 1 : 0);          /* the same alignment */
+    again.dry = true;
+    again.checks = r->checks;
+    if (!make(&again, r->guest, again_at, buf + sizeof buf / 2, (const uint16_t *)(uintptr_t)r->host)) return 0;
+    uint32_t n = (uint32_t)(again.e.p - again_at);
+    return n == (r->end - r->host) / 2 ? n : 0;
+}
+
+static void first_piece(void) {
+    arena_p = arena;
+    next_kept = 0;
+    room = n_kept ? (uint16_t *)(uintptr_t)kept[0].host : arena_end;
+}
+static bool next_piece(void) {
+    if (next_kept == n_kept) return false;
+    arena_p = (uint16_t *)(uintptr_t)kept[next_kept++].end;
+    room = next_kept < n_kept ? (uint16_t *)(uintptr_t)kept[next_kept].host : arena_end;
+    return true;
+}
+
+/* All but the regions with a stopped thread in them. Those stay where they are, but nothing leads to
+ * them any more, and their direct branches, to regions that are gone, are exits again. */
 void xlat_flush(void) {
+    static uint32_t pc[XLAT_STOPPED] XLAT_COLD_BSS;
+    static region_t keep[XLAT_STOPPED] XLAT_COLD_BSS;
+    uint32_t n = xlat_stopped_hook ? xlat_stopped_hook(pc) : 0, k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const region_t *r = region_of(pc[i]);
+        uint32_t at = 0, words;
+        while (r && at < k && keep[at].host < r->host) at++;
+        if (!r || (at < k && keep[at].host == r->host)) continue;
+        words = redo(r);
+        for (uint32_t j = 0; j < words; j++) ((uint16_t *)(uintptr_t)r->host)[j] = again_at[j];
+        for (uint32_t j = k++; j > at; j--) keep[j] = keep[j - 1];
+        keep[at] = *r;
+    }
+    for (uint32_t i = 0; i < k; i++) kept[i] = keep[i];
+    n_kept = k;
     for (uint32_t i = 0; i < 1u << L1_BITS; i++) { xlat_l1[i].guest = 1; xlat_l1[i].host = 0; }
     for (uint32_t i = 0; i < L2_SIZE; i++) l2[i].host = 0;
-    for (uint32_t i = 0; i < MAX_CHECKS; i++) checks[i].since = 0;
     n_regions = n_l2 = 0;
-    arena_p = arena;
+    first_piece();
     xlat_stats.flushes++;
+    sync_code();
 }
 
 void xlat_init(void *mem, uint32_t bytes) {
@@ -994,15 +1061,26 @@ bool xlat_add_const(uint32_t lo, uint32_t hi) {
 
 static tr_t tr;
 
+/* On to a place with 512 halfwords. */
+static void find_room(void) {
+    for (bool flushed = false; room - arena_p < 512;) {
+        if (next_piece()) continue;
+        if (flushed) xlat_undefined(&(xlat_regs_t){ .r[15] = 0 }, 0);   /* 32 stopped threads in a tiny arena */
+        xlat_flush();
+        flushed = true;
+    }
+}
+
 /* The host code of a guest address, made now if there is none. */
 static uint32_t resolve(uint32_t g) {
     if (g == RET_MAGIC) return (uint32_t)(uintptr_t)CODE(xlat_leave);
     uint32_t h = find(g);
     if (h) return h;
-    if (n_l2 > L2_SIZE - 2 * MAX_INSNS || n_regions == MAX_REGIONS || arena_end - arena_p < 512) xlat_flush();
+    if (n_l2 > L2_SIZE - 2 * MAX_INSNS || n_regions == MAX_REGIONS) xlat_flush();
+    find_room();
     uint32_t fn = is_native(g) ? g : g - XLAT_KCALL < XLAT_KCALL_SIZE && xlat_kernel_hook ? xlat_kernel_hook(g) : 0;
     if (fn) {                                           /* an API function: a gate, one for each */
-        t32_t e = { arena_p, arena_end, 0, false, true, false };
+        t32_t e = { arena_p, room, 0, false, true, false, 0 };
         e_mov32(&e, T, fn | 1);
         e_b(&e, CODE(xlat_native));
         h = (uint32_t)(uintptr_t)arena_p;
@@ -1015,14 +1093,16 @@ static uint32_t resolve(uint32_t g) {
         xlat_undefined(&r, 0);
     }
     tr.dry = false;
-    if (!make(&tr, g, arena_p, arena_end, arena_p)) {
+    tr.checks = n_checks;
+    for (bool flushed = false; !make(&tr, g, arena_p, room, arena_p);) {
+        if (next_piece()) continue;
+        if (flushed) xlat_undefined(&(xlat_regs_t){ .r[15] = g }, fetch(g));
         xlat_flush();
-        if (!make(&tr, g, arena_p, arena_end, arena_p)) xlat_undefined(&(xlat_regs_t){ .r[15] = g }, fetch(g));
+        flushed = true;
     }
     for (uint32_t i = 0; i < tr.n; i++)
         if (i == 0 || tr.leader[i] & 2) enter(tr.gpc[i], (uint32_t)(uintptr_t)tr.host[i]);
-    regions[n_regions].guest = g;
-    regions[n_regions++].host = (uint32_t)(uintptr_t)arena_p;
+    regions[n_regions++] = (region_t){ g, (uint32_t)(uintptr_t)arena_p, (uint32_t)(uintptr_t)tr.e.p, tr.checks };
     arena_p = tr.e.p;
     return (uint32_t)(uintptr_t)tr.host[0];
 }
@@ -1064,51 +1144,33 @@ uint32_t xlat_link_c(const exit_t *x) {
 
 /* ---- addresses back ---- */
 
-static int region_of(uint32_t host) {
-    if (host - (uint32_t)(uintptr_t)arena >= (uint32_t)((uintptr_t)arena_p - (uintptr_t)arena)) return -1;
-    int lo = 0, hi = (int)n_regions - 1;
-    while (lo <= hi) {
-        int m = (lo + hi) / 2;
-        if (regions[m].host <= host) lo = m + 1; else hi = m - 1;
-    }
-    return hi;
-}
-/* Translates a region again, into a buffer, only to know where each instruction went. */
-static tr_t again XLAT_COLD_BSS;
-static bool redo(int i) {
-    static uint16_t buf[MAX_INSNS * 40] XLAT_COLD_BSS;
-    const uint16_t *at = (const uint16_t *)(uintptr_t)regions[i].host;
-    uint16_t *b = buf + ((((uintptr_t)buf ^ (uintptr_t)at) & 2) ? 1 : 0);   /* the same alignment */
-    again.dry = true;
-    return make(&again, regions[i].guest, b, buf + sizeof buf / 2, at);
-}
-static uint32_t place(int i, uint32_t k) {              /* where instruction k of `again` runs */
-    return regions[i].host + (uint32_t)((uintptr_t)again.host[k] - (uintptr_t)again.host[0]);
+static uint32_t place(const region_t *r, uint32_t k) {  /* where instruction k of `again` runs */
+    return r->host + (uint32_t)((uintptr_t)again.host[k] - (uintptr_t)again.host[0]);
 }
 uint32_t xlat_guest_pc(uint32_t host) {
-    int i = region_of(host);
-    if (i < 0 || !redo(i)) return 0;
+    const region_t *r = region_of(host);
+    if (!r || !redo(r)) return 0;
     uint32_t g = 0;
-    for (uint32_t k = 0; k < again.n; k++) if (place(i, k) <= host) g = again.gpc[k];
+    for (uint32_t k = 0; k < again.n; k++) if (place(r, k) <= host) g = again.gpc[k];
     return g;
 }
 
 /* The instruction at `host` used a low pointer: from now on with an address check. Its
  * region stays, for whoever is in it; its entries lead to a new one. */
 void xlat_promote(uint32_t host) {
-    int i = region_of(host);
-    if (i < 0 || !redo(i) || arena_end - arena_p < 512) return;
+    const region_t *r = region_of(host);
+    if (!r || !redo(r) || room - arena_p < 512) return;
     uint32_t g = 0;
-    for (uint32_t k = 0; k < again.n; k++) if (place(i, k) <= host) g = again.gpc[k];
-    if (!add_check(g)) return;
+    for (uint32_t k = 0; k < again.n; k++) if (place(r, k) <= host) g = again.gpc[k];
+    if (!add_check(g, r->checks)) return;
     for (uint32_t k = 0; k < again.n; k++) {
         if (k && !again.leader[k]) continue;
-        uint16_t *p = (uint16_t *)(uintptr_t)place(i, k);
-        tr.e = (t32_t){ arena_p, arena_end, 0, false, false, false };
+        uint16_t *p = (uint16_t *)(uintptr_t)place(r, k);
+        tr.e = (t32_t){ arena_p, room, 0, false, false, false, 0 };
         exit_stub(&tr, again.gpc[k], 0, 14);
         b_w(p, (int32_t)((uintptr_t)arena_p - ((uintptr_t)p + 4)));
         arena_p = tr.e.p;
-        take_back(again.gpc[k]);
+        take_back(again.gpc[k], place(r, k));
     }
     xlat_stats.low_promoted++;
     sync_code();

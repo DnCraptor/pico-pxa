@@ -46,8 +46,11 @@ static block_t *block(const void *p) {
 void plat_free(void *p) { block(p)->size &= ~1u; }
 uint32_t plat_size(const void *p) { return block(p)->want; }
 void plat_debug(const char *s) { say(s); }
-uint32_t plat_ticks(void) { return ticks() / 20000; }
-void plat_sleep(uint32_t ms) { (void)ms; }
+#ifndef MS                                              /* clocks (50 instructions each) in a "millisecond" */
+#define MS 20000
+#endif
+uint32_t plat_ticks(void) { return ticks() / MS; }
+uint32_t plat_tick_clocks(void) { return MS; }
 
 /* ---- the file ---- */
 
@@ -116,6 +119,8 @@ int main(void) {
 #endif
     uint32_t code = ce_process_run(STACK - 0x100000, STACK, args, 5);
     sayf("exit code %u\n", code);
+    extern uint32_t block_passed;
+    if (block_passed) sayf("[xlat] %u copies went past the cache\n", block_passed);
     stats();
     quit(0);
 }

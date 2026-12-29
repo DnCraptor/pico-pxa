@@ -4,7 +4,7 @@ sorted: alpha, bravo, charlie, delta, echo; compared: yes
 narrow:  3000|42   |-0042|+7, ok
 20! = 2432902008176640000
 floats: 1 3.1429 2 1.500000e-03
-thread 42, its slot holds 1234
+thread 40001006, its slot holds 1234
 case: 0, found at 3
 [ce] COREDLL.dll!GetSystemInfo(...) is not there
 exit code 7

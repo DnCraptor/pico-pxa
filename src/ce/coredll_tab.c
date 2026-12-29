@@ -23,7 +23,10 @@ static const struct { uint16_t ordinal; void (*fn)(void); const char *name; } ex
 #define N_EXPORTS (sizeof exports / sizeof *exports)
 
 /* Implemented, but the ordinal is not known: found by name only */
-#define NAMES(X) X(strtol) X(strtoul) X(atoi) X(abs) X(_vsnwprintf) X(vswprintf)
+#define NAMES(X) X(strtol) X(strtoul) X(atoi) X(abs) X(_vsnwprintf) X(vswprintf) \
+    X(OpenEventW) X(TryEnterCriticalSection) X(CeSetThreadPriority) X(CeGetThreadPriority) \
+    X(CeSetThreadQuantum) X(CeGetThreadQuantum) X(InterlockedIncrement) X(InterlockedDecrement) \
+    X(InterlockedExchange) X(InterlockedExchangeAdd) X(InterlockedTestExchange)
 #define X(name) extern void ce_##name(void) __attribute__((weak));
 NAMES(X)
 #undef X
@@ -99,9 +102,10 @@ uint32_t ce_import(const char *dll, uint32_t ordinal, const char *name) {
 }
 
 /* 0xF0010000 - (object << 8 | method) * 4, kfuncs.h's IMPLICIT_CALL. Object 0 is the kernel, 2 the
- * running process; its method 2 is what ExitProcess() is. Seen in a program, the rest will come so. */
+ * running process; its method 2 is TerminateProcess(), as which the SDK's headers make ExitProcess().
+ * Seen in a program, the rest will come so. */
 uint32_t ce_kernel_call(uint32_t guest) {
     uint32_t n = (0xf0010000u - guest) / 4;
-    if (n == (2 << 8 | 2)) return (uint32_t)(uintptr_t)ce_ExitThread;
+    if (n == (2 << 8 | 2)) return (uint32_t)(uintptr_t)ce_TerminateProcess;
     return stub("kernel", n, NULL);
 }

@@ -3,7 +3,7 @@
  *
  * Below 2000: names and numbers from wcecl (https://github.com/dz333n/wcecl, COREDLL/Exports.def),
  * Copyright (c) 2019 Yaroslav Kibysh, MIT License (LICENSES/wcecl.txt); 1058-1073 filled in from the
- * alphabetical order of the C library's part. 1090, 1091, 1113, 1407, 1417 and those from 2000 up
+ * alphabetical order of the C library's part. 1090, 1091, 1113, 1238, 1239, 1407, 1417, 1492 and those from 2000 up
  * (ARM's compiler helpers: they differ between processors) were found out from how a program made
  * with Microsoft's compiler, ScummVM 0.9.1 for WinCE, uses them.
  */
@@ -646,6 +646,8 @@ ORD(1231, GetCommandLineW)
 ORD(1232, DisableThreadLibraryCalls)
 ORD(1234, GetTempFileNameW)
 ORD(1237, GetFileAttributesExW)
+ORD(1238, CreateSemaphoreW)
+ORD(1239, ReleaseSemaphore)
 ORD(1242, ImmRequestMessageW)
 ORD(1317, GetSystemDefaultUILanguage)
 ORD(1318, GetUserDefaultUILanguage)
@@ -657,6 +659,7 @@ ORD(1417, _isctype)
 ORD(1420, GetQueueStatus)
 ORD(1452, CeLogSetZones)
 ORD(1467, CeLogReSync)
+ORD(1492, InterlockedCompareExchange)
 ORD(1497, SetPropW)
 ORD(1498, GetPropW)
 ORD(1499, RemovePropW)

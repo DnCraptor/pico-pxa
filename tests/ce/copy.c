@@ -32,6 +32,8 @@ int WinMainCRTStartup(void) {
     for (unsigned turn = 0; turn < TURNS; turn++) {
         unsigned n = turn % 4 ? 2000 + below(6000) : below(300), d = below(SIZE - n), s = below(SIZE - n), kind = below(4);
         if (kind == 3 && d >= 16) s = d - below(16);            /* they overlap, or nearly */
+        if (turn % 8 == 1 && d >= n) { s = d - n; kind = 0; }   /* they touch */
+        if (turn % 8 == 5 && d + 2 * n <= SIZE) { s = d + n; kind = 0; }
         for (unsigned i = 0; i < 16; i++) {                     /* lines in and around the block are in the cache, and new */
             unsigned at = (d + below(n + 16)) % SIZE;
             is[at] = want[at] = (unsigned char)below(256);

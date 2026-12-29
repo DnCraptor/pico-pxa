@@ -19,6 +19,7 @@ typedef struct {
     bool it;
     bool wide;          /* 32-bit forms only (a region's patchable heads) */
     bool full;
+    uint32_t away;      /* the code will run so many bytes after where it is written */
 } t32_t;
 
 static inline void t16(t32_t *e, uint32_t w) {
@@ -223,7 +224,7 @@ static inline void bcc_w(uint16_t *p, uint32_t cond, int32_t off) {
 static inline void e_b(t32_t *e, const void *to) {
     uint16_t *p = e->p;
     t32(e, 0, 0);
-    if (!e->full) b_w(p, (int32_t)((uintptr_t)to - ((uintptr_t)p + 4)));
+    if (!e->full) b_w(p, (int32_t)((uint32_t)(uintptr_t)to - ((uint32_t)(uintptr_t)p + e->away + 4)));
 }
 
 #endif

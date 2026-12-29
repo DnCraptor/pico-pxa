@@ -10,6 +10,7 @@ Copy the whole folder to the root of the card: `run` and the menu of Win+F12 loo
 | `bench.exe` | `tests/ce/bench.c`, the speed of six kinds of code, at the fixed address | the results below |
 | `bench-moved.exe` | the same with relocations | the same results, less time |
 | `copy.exe` | `tests/ce/copy.c`: 600 blocks copied and filled, large ones past the cache, and compared | `0 bytes wrong`, `exit code 0` |
+| `threads.exe` | `tests/ce/threads.c`: threads, events, mutexes, semaphores, critical sections, priorities; the time of 20000 switches | every line `ok`, `0 wrong`, `exit code 0` |
 
 The benchmark's results, whatever the time: loops `b5c12bef`, calls `000cb228`, scattered
 `0797b847`, sorting `0f03df58`, doubles `00005609`, memcpy `0000008f`.

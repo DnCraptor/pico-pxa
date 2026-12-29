@@ -43,6 +43,17 @@ extern xlat_stats_t xlat_stats;
 void xlat_init(void *arena, uint32_t bytes);
 void xlat_flush(void);                      /* FlushInstructionCache, FreeLibrary */
 
+/* Threads (docs/ARCHITECTURE.md, section 4). One may be stopped at any instruction that
+ * xlat_can_stop() allows: its whole state is then its registers, s16-s31 and xlat_acc0. Native code
+ * is not stopped; if a switch is wanted meanwhile, xlat_yield is called when the API function is
+ * done, as another one of the thread. Emptying the arena keeps the regions that stopped threads are
+ * in: xlat_stopped_hook writes their host addresses to `pc` and says how many. */
+#define XLAT_STOPPED 32
+bool xlat_can_stop(uint32_t host_pc);
+extern void (*volatile xlat_yield)(void);   /* NULL: nobody waits */
+extern uint32_t (*xlat_stopped_hook)(uint32_t pc[XLAT_STOPPED]);
+extern int64_t xlat_acc0;                   /* XScale's accumulator, the running thread's */
+
 /* Addresses [lo, hi) hold native code: a guest branch there is an API call. */
 void xlat_set_native(uint32_t lo, uint32_t hi);
 /* An EXE without relocations is linked at `lo` (0x00010000 for CE) and loaded at

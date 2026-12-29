@@ -72,8 +72,16 @@ func xlat_link
 func xlat_native
     vmov    s22, lr
     blx     r12
-    vmov    r12, s22
+    ldr.w   r12, =xlat_yield
+    ldr.w   r12, [r12]
+    cmp.w   r12, #0
+    bne     1f
+2:  vmov    r12, s22
     b.w     xlat_dispatch
+1:  push    {r0, r1}                /* another thread's turn */
+    blx     r12
+    pop     {r0, r1}
+    b       2b
 
 /* r12 -> { guest pc, instruction } */
 func xlat_trap

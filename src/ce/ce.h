@@ -12,6 +12,7 @@
  *   - The stack is a multiple of 4, not of 8: no va_arg() of 64-bit types (printf's %f, %lld)
  *     and no aligned(8) locals below an API function, except through aligned() in coredll.c.
  * Guest functions (window procedures, qsort's compare) are called with xlat_call().
+ * No other thread runs during an API function, unless it waits or calls the program: thread.c.
  */
 #ifndef CE_H
 #define CE_H
@@ -43,6 +44,28 @@ void ce_process_init(const ce_module_t *exe, const WCHAR *path, const WCHAR *cmd
 /* Runs it on the stack [lo, hi) and returns its exit code. */
 uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, const WCHAR *cmdline, uint32_t show);
 
+/* ---- thread.c ---- */
+
+typedef struct {
+    uint32_t tls[64];                           /* TLS_MINIMUM_AVAILABLE */
+    uint32_t error;                             /* GetLastError */
+} ce_thread_data_t;
+extern ce_thread_data_t *ce_data;               /* the running thread's (coredll.c) */
+#define ce_last_error ce_data->error
+void ce_thread_kdata(ce_thread_data_t *data, uint32_t handle);  /* shows them to the program: coredll.c */
+
+extern uint32_t ce_exe_stack;                   /* what the EXE's header asks for each thread */
+uint32_t ce_stack_size(uint32_t asked);         /* what it gets */
+void ce_threads_init(uint32_t *process);        /* the process's handle */
+/* The program's first thread runs `entry`; returns when the program ends. */
+uint32_t ce_threads_run(uint32_t entry, uint32_t stack_lo, uint32_t stack_hi, const uint32_t args[4]);
+/* All TLS slots `slot` are 0 from now on. */
+void ce_threads_clear_slot(uint32_t slot);
+void ce_isr_pendsv(void);                       /* for the vector table */
+void ce_isr_systick(void);
+
+/* ---- */
+
 /* printf for both character sizes; `args`: the raw words after the format */
 int ce_format(void *to, uint32_t cap, bool to_wide, const void *fmt, bool fmt_wide, const uint32_t *args);
 
@@ -58,6 +81,6 @@ void plat_free(void *p);
 uint32_t plat_size(const void *p);
 void plat_debug(const char *utf8);                      /* the debug port */
 uint32_t plat_ticks(void);                              /* milliseconds */
-void plat_sleep(uint32_t ms);
+uint32_t plat_tick_clocks(void);                        /* the processor's clocks in one */
 
 #endif
