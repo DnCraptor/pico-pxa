@@ -163,7 +163,7 @@ static void covering(void) {
     pump();
     line(L"what it uncovers is painted, only that", paints == 1 && painted.left == 60 && painted.top == 40 && painted.right == 90 && painted.bottom == 100
         && near_to(at(110, 100), RGB(0, 255, 0)) && !at(90, 100));
-    line(L"what it had goes along", near_to(at(140, 100), RGB(0, 0, 255)) && near_to(at(240, 170), RGB(0, 0, 255)));
+    line(L"what it had goes along", near_to(at(140, 100), RGB(0, 0, 255)) && near_to(at(230, 170), RGB(0, 0, 255)));
     line(L"whose place", WindowFromPoint((POINT){ 140, 100 }) == b && WindowFromPoint((POINT){ 110, 100 }) == a);
     paints = 0;
     RECT r = { 5, 6, 15, 16 }, r2 = { 10, 10, 30, 12 };

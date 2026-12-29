@@ -22,10 +22,11 @@ tests/run.sh exe program.exe
 ```
 
 The whole firmware (the build with `-DFRANK_CONSOLE=uart`) with all programs of `PXA`, on an emulated board, by rp2350-run of
-[picoem](https://github.com/DnCraptor/picoem):
+[picoem](https://github.com/DnCraptor/picoem). It looks at the screen too, on HDMI and on VGA, types, presses the pad and compares every
+sample of the sound. The mouse needs the usual build, as the UART has its pins:
 
 ```bash
-tests/board.sh path/to/rp2350-run path/to/image-UART.uf2
+tests/board.sh path/to/rp2350-run path/to/image-UART.uf2 path/to/image.uf2
 ```
 
 Firmware, on [murr](https://github.com/DnCraptor/murr), the submodule `frank-sdk`:
@@ -38,8 +39,8 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.61.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.61 to v0.62 for a small
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.62.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v0.62 to v0.63 for a small
 one, to v0.70 for a large one, to v1.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,

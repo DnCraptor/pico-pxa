@@ -1,14 +1,16 @@
 #!/bin/bash
 # pico-pxa: the firmware itself, with the programs of ../PXA, on an emulated board: RP2350, 16 MB of flash, 8 MB of
-# PSRAM, an SD card. The emulator is rp2350-run of https://github.com/DnCraptor/picoem.
-#   tests/board.sh RUNNER IMAGE      IMAGE: the build whose console is the UART, .uf2, .elf or .bin
+# PSRAM, an SD card; then with a monitor, a keyboard, a pad, a DAC. The emulator is rp2350-run of
+# https://github.com/DnCraptor/picoem.
+#   tests/board.sh RUNNER IMAGE [SECOND]     IMAGE: the build whose console is the UART, .uf2, .elf or .bin
+#                                            SECOND: the other build, for the mouse, which has the UART's pins
 # Says what is not as it must be, and where the whole output is; the exit code is the number of such programs.
 # SPDX-License-Identifier: MIT
 [ -x "$1" ] && [ -f "$2" ] || { sed -n 's/^#   //p' "$0"; exit 2; }
-RUN=$(realpath "$1"); IMAGE=$(realpath "$2")
+RUN=$(realpath "$1"); IMAGE=$(realpath "$2"); SECOND=${3:+$(realpath "$3")}
 cd "$(dirname "$0")" || exit 2
 OUT=${BUILD:-../build-tests}/board
-mkdir -p "$OUT/card"; ln -sfn "$(realpath ../PXA)" "$OUT/card/PXA"
+mkdir -p "$OUT/card"; OUT=$(realpath "$OUT"); ln -sfn "$(realpath ../PXA)" "$OUT/card/PXA"
 
 # one PROGRAM EXIT_CODE [ARGUMENT] [WHAT IT MUST SAY]
 one() {
@@ -28,6 +30,74 @@ AV=-1073741819; ILLEGAL=-1073741795                     # an access violation, a
     echo "fault $ILLEGAL 4"; echo "fault $ILLEGAL 5"; echo "fault $ILLEGAL 6 undefined_instruction"
     echo "fault $AV 7 address_70000000"; echo "fault $AV 8 address_70001234"
 } > "$OUT/list"
-export -f one; export RUN IMAGE OUT
-xargs -P "${JOBS:-$(nproc)}" -L 1 bash -c 'one "$0" "$1" "$2" "${3//_/ }"' < "$OUT/list" | tee "$OUT/result"
+
+# What a user sees and hears. with NAME IMAGE CHECK KEYS...: the script is $OUT/NAME.in, and CHECK is run after it
+with() {
+    local log="$OUT/$1.txt"
+    if timeout 300 "$RUN" "$2" FLASH=16 PSRAM=8 "SD=$OUT/card" MS=30000 "SCRIPT=$OUT/$1.in" "${@:4}" > "$log" 2>&1 && eval "$3" > "$OUT/$1.check" 2>&1
+    then echo "ok     $1"; else echo "WRONG  $1: $log, $OUT/$1.check"; fi
+}
+COLOURS='17,59=K 33,59=B 65,59=C 81,59=R 97,59=M 113,59=Y 129,59=W 170,68=Y'       # the window of window.exe
+TALL='key Win+F11
+key Down
+key Down
+key Down
+key Right
+key Enter
+wait 100'                                               # the settings: the programs' screen is 240x320
+for i in hdmi vga tall; do cat > "$OUT/$i.in" << E; done
+until audio:
+wait 100
+$([ $i != tall ] || echo "$TALL")
+console ~C run window.exe~
+until wrong
+wait 200
+picture $OUT/$i-1.png
+type mmmmmmmmmmmmmmmmmmmm
+wait 100
+picture $OUT/$i-2.png
+console ~C video~
+pad Start
+wait 50
+pad
+until OK video
+E
+cat > "$OUT/sound.in" << E
+until audio:
+console ~C run wave.exe~
+until OK run
+wait 200
+E
+cat > "$OUT/mouse.in" << E
+wait 4700
+type run window.exe\\r
+wait 900
+mouse -400 -300
+wait 100
+mouse 100 160
+wait 50
+hold
+wait 50
+mouse 100 0
+wait 50
+drop
+mouse 0 60
+wait 50
+picture $OUT/mouse.png
+E
+SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && python3 picture.py \$OUT/\$1-2.png \$SCALE $COLOURS 150,95,30,12=K && grep -a 'exit code 0,' \$log"
+{
+    echo "hdmi|$IMAGE|SCALE=2; $SEEN && grep -a 'late IRQs 0, FIFO found empty 0, resyncs 0' \$log|SCREEN=HDMI|KEYBOARD=1|PAD=1"
+    echo "vga|$IMAGE|SCALE=2; $SEEN && grep -a 'late 0, stalls 0' \$log|SCREEN=VGA|KEYBOARD=1|PAD=1"
+    echo "tall|$IMAGE|SCALE=1.5; $SEEN && grep -a 'late 0, stalls 0' \$log|SCREEN=VGA|KEYBOARD=1|PAD=1"
+    echo "sound|$IMAGE|python3 wav.py \$OUT/sound.wav|SOUND=I2S|RECORD=$OUT/sound.wav"
+    [ -z "$SECOND" ] || echo "mouse|$SECOND|python3 picture.py \$OUT/mouse.png 2 $COLOURS 150,158,1,5=R 150,130=W|SCREEN=HDMI|KEYBOARD=1|MOUSE=1"
+} > "$OUT/list2"
+export -f one with; export RUN IMAGE OUT
+{
+    sed 's/^/one /' "$OUT/list"
+    sed 's/^/with /' "$OUT/list2"
+} | xargs -d '\n' -P "${JOBS:-$(nproc)}" -I {} bash -c '
+    if [[ $0 == one* ]]; then read -r _ a b c d <<< "$0"; one "$a" "$b" "$c" "${d//_/ }"
+    else IFS="|" read -r -a a <<< "${0#with }"; with "${a[@]}"; fi' {} | tee "$OUT/result"
 exit "$(grep -c ^WRONG "$OUT/result")"
