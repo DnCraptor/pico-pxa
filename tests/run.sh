@@ -16,6 +16,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
+    exe copy ce/copy.c
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -29,7 +30,7 @@ HIGH=-Wl,-Ttext-segment=0x80100000,--build-id=none    # relocated: guest address
 X="../src/xlat/xlat.c ../src/xlat/xlat_interp.c ../src/xlat/xlat_rt.S m33/start.S m33/host.c"
 I="-I../src/xlat -I../src/ce -Im33 -DARENA_KB=${ARENA_KB:-160} ${DEFS:-}"
 build_elf() { $M $I -T m33/link.ld m33/elf.c $X -o "$B/xlat.elf" -lc -lgcc; }
-build_ce() { $M $I $2 -T m33/link.ld m33/ce.c $X ../src/ce/*.c -o "$B/$1.elf" -lm -lc -lgcc; }
+build_ce() { $M $I $2 -DBLOCK_TEST -T m33/link.ld m33/ce.c $X ../src/ce/*.c -o "$B/$1.elf" -lm -lc -lgcc; }
 
 m33() { # program argument
     qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0 \
@@ -91,7 +92,11 @@ one_ce() { # a CE program (PE), against a text checked by hand
         -e 's/(.*) is not there/(...) is not there/' -e '/^$/d' > "$B/$1.got"
     verdict $1 ce/hello.want
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce
+one_copy() { # large blocks: src/ce/block.c
+    python3 ../tools/cepe.py -o "$B/copy.exe" ce/copy.c && m33 ce "$B/copy.exe" > "$B/copy.out" 2>&1 || true
+    if grep -q ': 0 bytes wrong' "$B/copy.out"; then echo "ok   copy  $(grep wrong "$B/copy.out")"; else echo "FAIL copy"; cat "$B/copy.out"; return 1; fi
+}
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy
 export B G LOW HIGH CASES
-{ echo one_prog; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+{ echo one_prog; echo one_copy; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'

@@ -83,7 +83,7 @@ void ce_free(u32 p) { if (p) plat_free(G(void, p)); }
 u32 ce_calloc(u32 n, u32 size) {
     if (size && n > 0xffffffffu / size) return 0;
     void *p = plat_alloc(n * size, 8);
-    if (p) memset(p, 0, n * size);
+    if (p) ce_fill(p, 0, n * size);
     return (u32)(uintptr_t)p;
 }
 u32 ce_realloc(u32 p, u32 n) {
@@ -93,7 +93,7 @@ u32 ce_realloc(u32 p, u32 n) {
     if (have >= n) return p;
     void *q = plat_alloc(n, 8);
     if (!q) return 0;
-    memcpy(q, G(void, p), have);
+    ce_copy(q, G(void, p), have);
     ce_free(p);
     return (u32)(uintptr_t)q;
 }
@@ -106,7 +106,7 @@ u32 ce_LocalFree(u32 p) { ce_free(p); return 0; }
 u32 ce_LocalSize(u32 p) { return p ? plat_size(G(void, p)) : 0; }
 u32 ce_LocalReAlloc(u32 p, u32 n, u32 flags) {
     u32 have = ce_LocalSize(p), q = ce_realloc(p, n);
-    if (q && flags & LMEM_ZEROINIT && n > have) memset(G(char, q) + have, 0, n - have);
+    if (q && flags & LMEM_ZEROINIT && n > have) ce_fill(G(char, q) + have, 0, n - have);
     return q;
 }
 u32 ce_GetProcessHeap(void) { return 0x100; }
@@ -117,9 +117,9 @@ u32 ce_HeapReAlloc(u32 heap, u32 flags, u32 p, u32 n) { (void)heap; return ce_Lo
 u32 ce_HeapFree(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; ce_free(p); return 1; }
 u32 ce_HeapSize(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; return ce_LocalSize(p); }
 
-u32 ce_memcpy(u32 d, u32 s, u32 n) { memmove(G(void, d), G(void, s), n); return d; }    /* CE's lets them overlap */
-u32 ce_memmove(u32 d, u32 s, u32 n) { memmove(G(void, d), G(void, s), n); return d; }
-u32 ce_memset(u32 d, u32 c, u32 n) { memset(G(void, d), (int)c, n); return d; }
+u32 ce_memcpy(u32 d, u32 s, u32 n) { ce_copy(G(void, d), G(void, s), n); return d; }    /* CE's lets them overlap */
+u32 ce_memmove(u32 d, u32 s, u32 n) { ce_copy(G(void, d), G(void, s), n); return d; }
+u32 ce_memset(u32 d, u32 c, u32 n) { ce_fill(G(void, d), c, n); return d; }
 int ce_memcmp(u32 a, u32 b, u32 n) { return memcmp(G(void, a), G(void, b), n); }
 
 /* ---- strings: a result that points into an argument is relative to the argument ---- */

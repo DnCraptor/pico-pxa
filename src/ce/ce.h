@@ -46,6 +46,11 @@ uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, const WCHAR *cmdli
 /* printf for both character sizes; `args`: the raw words after the format */
 int ce_format(void *to, uint32_t cap, bool to_wide, const void *fmt, bool fmt_wide, const uint32_t *args);
 
+/* ---- block.c ---- */
+
+void ce_copy(void *to, const void *from, uint32_t n);   /* memmove and memset, faster with large blocks in PSRAM */
+void ce_fill(void *to, uint32_t c, uint32_t n);
+
 /* ---- the platform: firmware or test harness ---- */
 
 void *plat_alloc(uint32_t bytes, uint32_t align);       /* PSRAM; NULL when it is full */

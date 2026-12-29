@@ -9,8 +9,9 @@ Copy the whole folder to the root of the card: `run` and the menu of Win+F12 loo
 | `ce-moved.exe` | the same with relocations: loaded into PSRAM at its own addresses | `exit code 7` |
 | `bench.exe` | `tests/ce/bench.c`, the speed of six kinds of code, at the fixed address | the results below |
 | `bench-moved.exe` | the same with relocations | the same results, less time |
+| `copy.exe` | `tests/ce/copy.c`: 600 blocks copied and filled, large ones past the cache, and compared | `0 bytes wrong`, `exit code 0` |
 
 The benchmark's results, whatever the time: loops `b5c12bef`, calls `000cb228`, scattered
 `0797b847`, sorting `0f03df58`, doubles `00005609`, memcpy `0000008f`.
 
-`tests/run.sh pxa` builds these four again (arm-none-eabi-gcc and Python 3).
+`tests/run.sh pxa` builds them again (arm-none-eabi-gcc and Python 3).

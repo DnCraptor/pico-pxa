@@ -187,6 +187,7 @@ static void cmd_run(const char *line) {
     xlat_set_low(0, 0, 0);
     xlat_clear_const();
     xlat_flush();
+    xlat_stats = (xlat_stats_t){ 0 };
     ce_missing_init();
     ce_loader_t l = { &f, file_read, plat_alloc, plat_free, ce_import };
     ce_module_t m;
@@ -206,11 +207,11 @@ static void cmd_run(const char *line) {
         t0 = time_us_32() - t0;
         mpu_on(false);
         cancel_repeating_timer(&t);
-        printf("exit code %lu, %lu us; ", (unsigned long)code, (unsigned long)t0);
         const xlat_stats_t *s = &xlat_stats;
-        printf("%lu regions, %lu -> %lu instructions, %lu arena bytes, %lu flushes, %lu misses, %lu traps, %lu low\n",
-               (unsigned long)s->regions, (unsigned long)s->guest_insns, (unsigned long)s->host_insns, (unsigned long)s->host_bytes,
-               (unsigned long)s->flushes, (unsigned long)s->dispatch_miss, (unsigned long)s->traps, (unsigned long)s->low_traps);
+        printf("exit code %lu, %lu us; %lu misses, %lu traps, %lu low\n", (unsigned long)code, (unsigned long)t0,
+               (unsigned long)s->dispatch_miss, (unsigned long)s->traps, (unsigned long)s->low_traps);
+        printf("%lu regions, %lu -> %lu instructions, %lu arena bytes, %lu flushes\n", (unsigned long)s->regions,
+               (unsigned long)s->guest_insns, (unsigned long)s->host_insns, (unsigned long)s->host_bytes, (unsigned long)s->flushes);
         plat_free(stack);
     } else printf("no memory for the stack\n");
     plat_free((void *)(uintptr_t)m.host);
