@@ -370,7 +370,7 @@ static void sweep(const ce_module_t *m) {
 static ce_fault_t fault;
 static bool faults;
 bool fault_ends(uint32_t *frame, uint32_t *r4_11, uint32_t exc) { return faults = ce_fault(frame, r4_11, exc, &fault); }
-void undefined_ends(void) { xlat_exit((uint32_t)CE_ILLEGAL_INSTRUCTION); }
+void undefined_ends(const xlat_regs_t *r, uint32_t w) { faults = true; ce_undefined(r, w, &fault); }
 
 static WCHAR own[40];                           /* the file from the command line */
 static bool card_read(void *f, uint32_t off, void *to, uint32_t n) { UINT got = 0; return f_lseek(f, off) == FR_OK && f_read(f, to, n, &got) == FR_OK && got == n; }
@@ -403,7 +403,9 @@ static void run(void *file, bool (*read)(void *, uint32_t, void *, uint32_t), co
     uint32_t stack_bytes = ce_stack_size(m.stack), stack = (uint32_t)(uintptr_t)plat_alloc(stack_bytes, 8);
     if (!stack) { say("no memory for the stack\n"); quit(2); }
     uint32_t code = ce_process_run(stack, stack + stack_bytes, 5);
+    if (fault.caught) faults = false;
     if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
+    if (faults && fault.undefined) sayf("undefined instruction %x\n", fault.insn);
     char where[80];
     if (faults && ce_where(fault.guest, where, sizeof where)) sayf("that is %s\n", where);
     if (sum(m.host, m.host + m.rom) != rom_sum) { sayf("the flash was written to\n"); quit(5); }

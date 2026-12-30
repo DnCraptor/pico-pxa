@@ -10,6 +10,7 @@
 #include "xlat.h"
 
 extern void xlat_promote(uint32_t host);
+extern bool xlat_nowhere;
 #ifdef TRAP_HIST                                       /* which instructions are not translated */
 extern void trap_hist(uint32_t w, uint32_t pc);
 #endif
@@ -170,7 +171,15 @@ static bool mul(xlat_regs_t *r, uint32_t w) {
     return true;
 }
 
+xlat_regs_t *volatile xlat_trapped;
+static void run(xlat_regs_t *r, uint32_t w);
 void xlat_trap_c(xlat_regs_t *r, uint32_t w) {
+    if (xlat_nowhere) { xlat_nowhere = false; xlat_undefined(r, 0); }
+    xlat_trapped = r;
+    run(r, w);
+    xlat_trapped = 0;
+}
+static void run(xlat_regs_t *r, uint32_t w) {
     uint32_t pc = xlat_at = r->r[15], next = pc + (pc & 1 ? 2 : 4);
     xlat_stats.traps++;
 #ifdef TRAP_HIST
@@ -180,6 +189,7 @@ void xlat_trap_c(xlat_regs_t *r, uint32_t w) {
     if (w >> 28 != 15) {
         if ((w & 0x0fb00ff0u) == 0x01000090u) {                         /* SWP, SWPB */
             uint32_t a = r->r[w >> 16 & 15], v = r->r[w & 15], old, primask;
+            (void)*XLAT_PTR(const volatile uint8_t, a);         /* if it faults, then here: with the interrupts off nobody catches that */
             __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask));
             if (w >> 22 & 1) { volatile uint8_t *p = XLAT_PTR(volatile uint8_t, a); old = *p; *p = (uint8_t)v; }
             else { old = rd32(a); wr32(a, v); }

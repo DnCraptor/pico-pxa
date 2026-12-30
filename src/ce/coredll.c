@@ -34,6 +34,8 @@ ce_error_t ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR 
     ce_registry_init();
     xlat_kdata = (u32)(uintptr_t)&kdata;
     xlat_kernel_hook = ce_kernel_call;
+    xlat_plain_hook = ce_plain;
+    ce_seh_init();
     return ce_modules_init(m, path);
 }
 
@@ -81,14 +83,6 @@ u32 ce_TlsGetValue(u32 slot) { ce_last_error = slot < 64 ? 0 : ERROR_INVALID_PAR
 u32 ce_TlsSetValue(u32 slot, u32 v) { if (slot >= 64) return 0; ce_data->tls[slot] = v; return 1; }
 u32 ce_RegisterHotKey(u32 h, u32 id, u32 with, u32 vk) { (void)h; (void)id; (void)with; (void)vk; return 1; }  /* a Pocket PC's buttons are not here */
 u32 ce_UnregisterHotKey(u32 h, u32 id) { (void)h; (void)id; return 1; }
-/* Nobody catches it: a program's handlers are not called yet */
-void ce_RaiseException(u32 code) {
-    char s[48];
-    ce_format(s, sizeof s, false, "[ce] exception %x\n", false, &code);
-    plat_debug(s);
-    xlat_exit(code);
-}
-void ce__CxxThrowException(void) { ce_RaiseException(0xe06d7363); }
 u32 ce_FlushInstructionCache(u32 process, u32 p, u32 n) { (void)process; (void)p; (void)n; xlat_flush(); return 1; }
 void ce_CacheSync(u32 flags) { (void)flags; xlat_flush(); }     /* packers say "write back", others "instructions", and mean new code */
 void ce_CacheRangeFlush(u32 p, u32 n, u32 flags) { (void)p; (void)n; (void)flags; xlat_flush(); }
@@ -665,19 +659,38 @@ static u32 seed = 1;
 void ce_srand(u32 s) { seed = s; }
 u32 ce_rand(void) { seed = seed * 214013 + 2531011; return seed >> 16 & 0x7fff; }
 
-/* The compiler's helpers. Division: the divisor comes first, the remainder goes to r1. */
-static inline uint64_t two(u32 lo, u32 hi) { return lo | (uint64_t)hi << 32; }
-uint64_t ce___rt_sdiv(int d, int n) {
-    if (!d) return 0;                                   /* CE: an exception */
-    int q = d == -1 ? (int)-(u32)n : n / d;
-    return two((u32)q, (u32)n - (u32)q * (u32)d);
-}
-uint64_t ce___rt_udiv(u32 d, u32 n) { return d ? two(n / d, n % d) : 0; }
-int64_t ce___ll_div(int64_t n, int64_t d) { return !d ? 0 : d == -1 ? (int64_t)(0 - (uint64_t)n) : n / d; }     /* here it comes second */
-int64_t ce___ll_rem(int64_t n, int64_t d) { return !d || d == -1 ? 0 : n % d; }
+/* The compiler's helpers. Division: the divisor comes first, the remainder goes to r1. These two are plain
+ * ones (xlat_plain_hook): what ce_raise() wants to know they have to write down themselves */
+__asm__(
+    ".syntax unified\n"
+    ".section .text.ce___rt_div, \"ax\", %progbits\n"
+    ".balign 4\n .thumb_func\n .global ce___rt_sdiv\n .type ce___rt_sdiv, %function\n ce___rt_sdiv:\n"
+    " cbz r0, 1f\n"
+    " sdiv r2, r1, r0\n"
+    " mls r1, r2, r0, r1\n"
+    " mov r0, r2\n"
+    " bx lr\n"
+    ".thumb_func\n .global ce___rt_udiv\n .type ce___rt_udiv, %function\n ce___rt_udiv:\n"
+    " cbz r0, 1f\n"
+    " udiv r2, r1, r0\n"
+    " mls r1, r2, r0, r1\n"
+    " mov r0, r2\n"
+    " bx lr\n"
+    "1: mov r0, sp\n"
+    " vmov s23, r0\n"
+    " vmov d12, r4, r5\n"
+    " vmov d13, r6, r7\n"
+    " vmov d14, r8, r9\n"
+    " vmov d15, r10, r11\n"
+    " ldr r0, =0xc0000094\n"
+    " b ce_raise\n"
+    " .ltorg\n"
+    ".previous\n");
+int64_t ce___ll_div(int64_t n, int64_t d) { if (!d) ce_raise((u32)CE_DIVISION_BY_ZERO); return d == -1 ? (int64_t)(0 - (uint64_t)n) : n / d; }      /* here it comes second */
+int64_t ce___ll_rem(int64_t n, int64_t d) { if (!d) ce_raise((u32)CE_DIVISION_BY_ZERO); return d == -1 ? 0 : n % d; }
 int64_t ce___ll_rshift(int64_t v, u32 n) { return v >> (n < 64 ? n : 63); }
-uint64_t ce___u_ll_div(uint64_t n, uint64_t d) { return d ? n / d : 0; }
-uint64_t ce___u_ll_rem(uint64_t n, uint64_t d) { return d ? n % d : 0; }
+uint64_t ce___u_ll_div(uint64_t n, uint64_t d) { if (!d) ce_raise((u32)CE_DIVISION_BY_ZERO); return n / d; }
+uint64_t ce___u_ll_rem(uint64_t n, uint64_t d) { if (!d) ce_raise((u32)CE_DIVISION_BY_ZERO); return n % d; }
 uint64_t ce___u_ll_rshift(uint64_t v, u32 n) { return n < 64 ? v >> n : 0; }
 
 /* setjmp(), longjmp(): in native code r4-r11 and sp are the program's, s22 is where it goes on

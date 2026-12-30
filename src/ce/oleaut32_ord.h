@@ -1,0 +1,13 @@
+/* OLEAUT32.dll: only names, as with ws2_ord.h. SPDX-License-Identifier: MIT */
+ORD(0, SysAllocString)
+ORD(0, SysAllocStringLen)
+ORD(0, SysAllocStringByteLen)
+ORD(0, SysReAllocString)
+ORD(0, SysReAllocStringLen)
+ORD(0, SysFreeString)
+ORD(0, SysStringLen)
+ORD(0, SysStringByteLen)
+ORD(0, VariantInit)
+ORD(0, VariantClear)
+ORD(0, VariantCopy)
+ORD(0, GetErrorInfo)

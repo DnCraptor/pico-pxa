@@ -129,6 +129,7 @@ static void files(void) {
     h = CreateFileW(A, GENERIC_WRITE, 0, 0, CREATE_NEW, 0x80, 0);
     unsigned t = GetTickCount();
     check("written", h != NONE && WriteFile(h, data, SIZE, &n, 0) && n == SIZE && GetFileSize(h, 0) == SIZE);
+    check("from where nothing is", !WriteFile(h, (void *)0x70000000, 9, &n, 0) && GetLastError() == 998 && !n && GetFileSize(h, 0) == SIZE);
     check("not for reading", !ReadFile(h, back, 1, &n, 0) && GetLastError() == 5 && !n);
     CloseHandle(h);
     unsigned t2 = GetTickCount();
@@ -139,6 +140,8 @@ static void files(void) {
     check("read whole", h != NONE && all_read(h, 0, SIZE));
     unsigned t3 = GetTickCount();
     check("at the end", ReadFile(h, back, 9, &n, 0) && !n);
+    check("to where nothing is", !ReadFile(h, (void *)0x70000000, 9, &n, 0) || !n);
+    check("the same before the end", SetFilePointer(h, 0, 0, 0) == 0 && !ReadFile(h, (void *)0x70000000, 9, &n, 0) && GetLastError() == 998 && !n && ReadFile(h, back, 9, &n, 0) && n == 9 && !memcmp(back, data, 9));
     check("half of it is left", SetFilePointer(h, -5, 0, 2) == SIZE - 5 && ReadFile(h, back, 9, &n, 0) && n == 5 && !memcmp(back, data + SIZE - 5, 5));
     ok = 1;
     for (unsigned i = 0, x = 7; i < 200; i++) { x = x * 69069 + 1; ok &= all_read(h, x % (SIZE - 700), x >> 8 & 511); }

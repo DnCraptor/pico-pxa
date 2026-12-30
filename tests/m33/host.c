@@ -33,13 +33,14 @@ void quit(uint32_t code) {
 
 /* ce.c ends the program, elf.c the test */
 bool __attribute__((weak)) fault_ends(uint32_t *frame, uint32_t *r4_11, uint32_t exc) { (void)frame; (void)r4_11; (void)exc; return false; }
-void __attribute__((weak)) undefined_ends(void) { }
+void __attribute__((weak)) undefined_ends(const xlat_regs_t *r, uint32_t w) { (void)r; (void)w; }
 
 void xlat_undefined(const xlat_regs_t *r, uint32_t w) {
+    if (!r) { sayf("\nno room for the function at %x\n", w); quit(3); }
+    undefined_ends(r, w);
     sayf("\nundefined %x at %x\n", w, r->r[15]);
     for (int i = 0; i < 16; i++) sayf(" r%u=%x", (uint32_t)i, r->r[i]);
     say("\n");
-    undefined_ends();
     quit(3);
 }
 

@@ -17,6 +17,7 @@
 #include "aygshell_ord.h"
 #include "ws2_ord.h"
 #include "ole32_ord.h"
+#include "oleaut32_ord.h"
 #undef ORD
 
 typedef struct { uint16_t ordinal; void (*fn)(void); const char *name; } export_t;
@@ -31,13 +32,15 @@ static const export_t coredll[] = {
 #include "ws2_ord.h"
 }, ole32[] = {
 #include "ole32_ord.h"
+}, oleaut32[] = {
+#include "oleaut32_ord.h"
 };
 #undef ORD
 /* The DLLs that are native code. GX.dll's few functions are in gx.c */
 static const struct { const char *name; const export_t *list; uint32_t n; } natives[] = {
     { "coredll", coredll, sizeof coredll / sizeof *coredll }, { "commctrl", commctrl, sizeof commctrl / sizeof *commctrl },
     { "aygshell", aygshell, sizeof aygshell / sizeof *aygshell }, { "gx", NULL, 0 }, { "ws2", ws2, sizeof ws2 / sizeof *ws2 }, { "winsock", ws2, sizeof ws2 / sizeof *ws2 },
-    { "ole32", ole32, sizeof ole32 / sizeof *ole32 } };
+    { "ole32", ole32, sizeof ole32 / sizeof *ole32 }, { "oleaut32", oleaut32, sizeof oleaut32 / sizeof *oleaut32 } };
 enum { N_NATIVES = sizeof natives / sizeof *natives, COREDLL = 0, AYGSHELL = 2, GX };
 void shell_wanted(void);                        /* common.h; the types of the functions there are not those here */
 void shell_end(void);
@@ -100,6 +103,13 @@ void ce_missing_forget(uint32_t of) { for (uint32_t i = 0; i < STUBS; i++) if (m
 static bool same_dll(const char *a, const char *b) {
     for (; *b; a++, b++) if ((*a >= 'A' && *a <= 'Z' ? *a + 32 : *a) != *b) return false;
     return !*a || *a == '.';
+}
+
+/* The compiler's helpers for division and floating point */
+bool ce_plain(uint32_t fn) {
+    for (uint32_t k = 0; k < natives[COREDLL].n; k++)
+        if (coredll[k].ordinal >= 2005 && coredll[k].ordinal <= 2053 && !(((uint32_t)(uintptr_t)coredll[k].fn ^ fn) & ~1u)) return true;
+    return false;
 }
 
 static uint32_t native(const char *dll) { uint32_t i = 0; while (i < N_NATIVES && !same_dll(dll, natives[i].name)) i++; return i; }

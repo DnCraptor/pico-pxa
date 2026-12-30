@@ -7,7 +7,7 @@
  *   guest r12              s18 (moved in and out of the scratch register)
  *   guest NZCVQ            the host's APSR, always live
  *   host r12               the translator's scratch register (T)
- *   s16-s23                the translator's own; compiled C keeps them
+ *   s16-s31                the translator's own; compiled C keeps them
  *   guest addresses        host addresses ("identity"), except the window of a
  *                          fixed EXE (0x00010000...), see xlat_set_low(); of code: bit 0 set for Thumb
  */
@@ -95,11 +95,29 @@ uint64_t xlat_call(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t 
 uint64_t xlat_run(uint32_t fn, uint32_t sp, const uint32_t args[4]);
 /* From an API function on such a stack or from xlat_undefined(), however deep: that xlat_run() returns this. */
 void __attribute__((noreturn)) xlat_exit(uint32_t code);
+/* The program goes on with these registers; r15 as in a trap. From a thread's stack: `r` lies on it,
+ * and what is below may be lost. */
+void __attribute__((noreturn)) xlat_resume(const xlat_regs_t *r);
+/* fn(arg), which must not return, on the program's stack below `sp`: from wherever C is running. */
+void __attribute__((noreturn)) xlat_to_native(void (*fn)(void *), void *arg, uint32_t sp);
+
+/* Exceptions (src/ce/seh.c) have to find who called whom, back through native code. What an API function
+ * was called with is in s22-s31 as long as it runs: lr, sp, r4-r11. An xlat_call() saves s16-s31, and
+ * the guest function it calls gets XLAT_RETURN as the address to return to; sp is at the 16 saved
+ * registers then. A new thread has 0 for lr, xlat_call_marked() 1, and `mark` for sp; the
+ * function that it calls finds `frame` in r11, a Thumb one in r7, too. */
+#define XLAT_RETURN 0xffff0ff0u
+enum { XLAT_S18 = 2, XLAT_S19, XLAT_LR = 6, XLAT_SP, XLAT_R4 };     /* in the 16 */
+uint64_t xlat_call_marked(const uint32_t args[4], uint32_t fn, uint32_t frame, const void *mark);
+/* The native functions for which nobody will ask that: they touch no memory and call nobody. A call
+ * takes less time. */
+extern bool (*xlat_plain_hook)(uint32_t fn);
 
 /* SWI, BKPT and what the translator does not know; those of Thumb code as the A32 instruction that does
  * the same, 0xffff0000 | it if there is none. false: undefined instruction. */
 extern bool (*xlat_trap_hook)(xlat_regs_t *r, uint32_t insn);
-/* An instruction nobody handles: must not return. */
+/* An instruction nobody handles, or a jump to where no code is: insn is 0, r15 is the address. `r` lies on
+ * the program's stack. If r is NULL the translator itself is at its end. Must not return. */
 void xlat_undefined(const xlat_regs_t *r, uint32_t insn);
 
 /* From the MemManage / BusFault handler: `frame` is the stacked r0-r3, r12, lr, pc, xpsr,
@@ -111,8 +129,14 @@ uint32_t xlat_sweep(uint32_t g, const uint32_t **gpc);
 void xlat_sweep_trap(uint32_t insn);
 #endif
 
-/* The guest address of a host address in the arena, 0 if there is none (profiler, SEH). */
+/* The guest address of a host address in the arena, bit 0: Thumb; 0 if there is none. */
 uint32_t xlat_guest_pc(uint32_t host_pc);
+/* A fault in translated code. r: the host's r0-r14 as they were and its pc; s: s16-s31. r becomes the
+ * guest's, r15 as in xlat_guest_pc(). false: it was in the runtime. */
+bool xlat_guest_regs(uint32_t r[16], const uint32_t s[16]);
+/* A fault while a trapped instruction was being run, on the main stack: the guest's registers before it,
+ * on the program's stack. NULL: none is. */
+extern xlat_regs_t *volatile xlat_trapped;
 /* For a fault: is this translated code or the runtime's, with the program's registers? */
 bool xlat_ours(uint32_t host_pc);
 extern uint32_t xlat_at;                /* the guest address that the translator or the interpreter saw last */

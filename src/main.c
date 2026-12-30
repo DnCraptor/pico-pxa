@@ -108,10 +108,13 @@ static void last_is(uint32_t stage, const char *program) {
     last.stage = stage;
 }
 static void show_fault(const ce_fault_t *f) {
-    bool api = f->guest - XIP_BASE < (uint32_t)(uintptr_t)__flash_binary_end - XIP_BASE;
-    printf("%s near %08lx: address %08lx, cfsr %08lx\n", f->cfsr & CE_STACK_FULL ? "the program's stack is full" :
-           api ? "wrong address given to an API function" : "wrong address, the program's code",
-           (unsigned long)f->guest, (unsigned long)f->address, (unsigned long)f->cfsr);
+    bool api = f->guest - XIP_BASE < (uint32_t)(uintptr_t)__flash_binary_end - XIP_BASE, thumb = f->r[15] & 1, half = f->insn >> 16 == 0xffff && thumb;
+    if (!f->undefined)
+        printf("%s near %08lx: address %08lx, cfsr %08lx\n", f->cfsr & CE_STACK_FULL ? "the program's stack is full" :
+               api ? "wrong address given to an API function" : "wrong address, the program's code",
+               (unsigned long)f->guest, (unsigned long)f->address, (unsigned long)f->cfsr);
+    else if (f->insn) printf("undefined instruction %0*lx at %08lx%s\n", half ? 4 : 8, (unsigned long)(half ? f->insn & 0xffff : f->insn), (unsigned long)f->guest, thumb ? " (Thumb)" : "");
+    else printf("the program went to %08lx, where there is no %s code, from near %08lx\n", (unsigned long)f->address, thumb ? "Thumb" : "ARM", (unsigned long)f->guest);
     for (int i = 0; i < 16; i++) printf(" r%d=%08lx%s", i, (unsigned long)f->r[i], i % 5 == 4 || i == 15 ? "\n" : "");
 }
 
@@ -148,19 +151,10 @@ static void __attribute__((naked)) isr_low_window(void) {
 }
 
 void xlat_undefined(const xlat_regs_t *r, uint32_t insn) {
-    bool thumb = r->r[15] & 1, half = thumb && insn >> 16 == 0xffff;
-    if (insn) {
-        printf("undefined instruction %0*lx at %08lx%s\n", half ? 4 : 8, (unsigned long)(half ? insn & 0xffff : insn), (unsigned long)(r->r[15] & ~1u),
-               thumb ? " (Thumb)" : "");
-        for (int i = 0; i < 15; i++) printf(" r%d=%08lx%s", i, (unsigned long)r->r[i], i % 5 == 4 ? "\n" : "");
-    } else {                                    /* xlat_rt.S has put r0-r5, the address and lr there */
-        const uint32_t *sp;
-        __asm__ volatile("mrs %0, psp" : "=r"(sp));
-        printf("the program went to %08lx, where there is no %s code; lr=%08lx r0=%08lx r1=%08lx\n", (unsigned long)r->r[15],
-               thumb ? "Thumb" : "ARM", (unsigned long)sp[7], (unsigned long)sp[0], (unsigned long)sp[1]);
-    }
     if (last.stage != RUNNING) panic("undefined instruction, no program");
-    xlat_exit((uint32_t)CE_ILLEGAL_INSTRUCTION);
+    if (!r) printf("the translator has no room for a function, %08lx\n", (unsigned long)insn);
+    last.faults = true;
+    ce_undefined(r, insn, &last.fault);
 }
 
 /* ---- running a program ---- */
@@ -297,7 +291,7 @@ static void run(const char *path, const WCHAR *args) {
         t0 = time_us_32() - t0;
         sound_run(false);
         mpu_on(false);
-        if (last.faults) {
+        if (last.faults && !last.fault.caught) {
             char where[80];
             show_fault(&last.fault);
             if (ce_where(last.fault.guest, where, sizeof where)) printf("that is %s\n", where);
@@ -320,7 +314,7 @@ int main(void) {
     frank_init("pico-pxa", PXA_VERSION);
     if (last.magic == LAST && last.stage) {
         printf("boot: the restart came while %.63s was %s\n", last.program, last.stage == LOADING ? "being loaded" : "running");
-        if (last.faults) show_fault(&last.fault);
+        if (last.faults && !last.fault.caught) show_fault(&last.fault);
     }
     last_is(NOTHING, NULL);
     frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, from /PXA if no folder is given");

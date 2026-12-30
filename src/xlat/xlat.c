@@ -19,7 +19,7 @@ enum { S_CTX = 16, S_L1 = 17, S_R12 = 18, S_U = 19, S_LR = 22 };    /* xlat_rt.S
 #define L2_SIZE   4096
 #define MAX_REGIONS 2048
 #define MAX_CHECKS 8192             /* a power of two; three quarters are used */
-#define RET_MAGIC 0xffff0ff0u       /* xlat_rt.S: the return address of xlat_call() */
+#define RET_MAGIC XLAT_RETURN
 
 #ifndef XLAT_COLD_BSS               /* tables looked at only on a miss: PSRAM in the firmware */
 #define XLAT_COLD_BSS
@@ -40,6 +40,7 @@ static uint32_t n_checks;
 
 xlat_stats_t xlat_stats;
 bool (*xlat_trap_hook)(xlat_regs_t *r, uint32_t insn);
+bool (*xlat_plain_hook)(uint32_t fn);
 xlat_low_t xlat_low;
 uint32_t xlat_kdata;
 uint32_t (*xlat_kernel_hook)(uint32_t guest);
@@ -54,7 +55,7 @@ static struct { uint32_t lo, hi; } const_range[XLAT_CONST_RANGES];
 static uint32_t n_const;
 
 /* xlat_rt.S */
-extern const char xlat_dispatch[], xlat_link[], xlat_trap[], xlat_leave[], xlat_native[], xlat_rt_end[];
+extern const char xlat_dispatch[], xlat_link[], xlat_trap[], xlat_leave[], xlat_native[], xlat_native_plain[], xlat_rt_end[];
 uint32_t xlat_at;
 #define CODE(sym) ((const void *)((uintptr_t)(sym) & ~1u))
 
@@ -1097,12 +1098,13 @@ static tr_t tr;
 static void find_room(void) {
     for (bool flushed = false; room - arena_p < 512;) {
         if (next_piece()) continue;
-        if (flushed) xlat_undefined(&(xlat_regs_t){ .r[15] = 0 }, 0);   /* 32 stopped threads in a tiny arena */
+        if (flushed) xlat_undefined(0, 0);           /* 32 stopped threads in a tiny arena */
         xlat_flush();
         flushed = true;
     }
 }
 
+bool xlat_nowhere;                                      /* what resolve() gave is for this one time, and leads to xlat_undefined() */
 /* The host code of a guest address, made now if there is none. */
 static uint32_t resolve(uint32_t g) {
     if ((g & ~1u) == RET_MAGIC) return (uint32_t)(uintptr_t)CODE(xlat_leave);
@@ -1115,21 +1117,24 @@ static uint32_t resolve(uint32_t g) {
     if (fn) {                                           /* an API function: a gate, one for each */
         t32_t e = { arena_p, room, 0, false, true, false, 0 };
         e_mov32(&e, T, fn | 1);
-        e_b(&e, CODE(xlat_native));
+        e_b(&e, xlat_plain_hook && xlat_plain_hook(fn) ? CODE(xlat_native_plain) : CODE(xlat_native));
         h = (uint32_t)(uintptr_t)arena_p;
         arena_p = e.p;
         enter(g, h);
         return h;
     }
-    if ((g & 3) == 2 || xlat_map(g) - code_lo >= code_size) {           /* no code there */
-        xlat_regs_t r = { .r[15] = g };
-        xlat_undefined(&r, 0);
+    if ((g & 3) == 2 || xlat_map(g) - code_lo >= code_size) {           /* no code there: a trap, where the registers are known */
+        tr.e = (t32_t){ arena_p, room, 0, false, false, false, 0 };
+        tr.pc = g;
+        trap(&tr, 0);
+        xlat_nowhere = true;
+        return (uint32_t)(uintptr_t)arena_p;
     }
     tr.dry = false;
     tr.checks = n_checks;
     for (bool flushed = false; !make(&tr, g, arena_p, room, arena_p);) {
         if (next_piece()) continue;
-        if (flushed) xlat_undefined(&(xlat_regs_t){ .r[15] = g }, ~0u); /* it does not fit into an empty arena */
+        if (flushed) xlat_undefined(0, g);           /* it does not fit into an empty arena */
         xlat_flush();
         flushed = true;
     }
@@ -1154,8 +1159,7 @@ uint32_t xlat_miss_c(uint32_t g) {
     xlat_stats.dispatch_miss++;
     uint32_t h = resolve(g);
     pair_t *p = &xlat_l1[hash1(g)];
-    p->guest = g;
-    p->host = h | 1;
+    if (!xlat_nowhere) { p->guest = g; p->host = h | 1; }
     sync_code();
     return h | 1;
 }
@@ -1164,7 +1168,7 @@ uint32_t xlat_miss_c(uint32_t g) {
 uint32_t xlat_link_c(const exit_t *x) {
     uint32_t target = x->target, site = x->site, flushes = xlat_stats.flushes;
     uint32_t h = resolve(target);
-    if (flushes == xlat_stats.flushes) {
+    if (flushes == xlat_stats.flushes && !xlat_nowhere) {
         uint16_t *p = arena + (site >> 4) / 2;
         int32_t off = (int32_t)(h - ((uint32_t)(uintptr_t)p + 4));
         if ((site & 15) == 14) b_w(p, off);
@@ -1189,7 +1193,23 @@ uint32_t xlat_guest_pc(uint32_t host) {
     if (!r || !redo(r)) return 0;
     uint32_t g = 0;
     for (uint32_t k = 0; k < again.n; k++) if (place(r, k) <= host) g = again.gpc[k];
-    return g & ~1u;
+    return g;
+}
+bool xlat_guest_regs(uint32_t r[16], const uint32_t s[16]) {
+    uint32_t host = r[15], at = 0, u = ~0u;
+    const region_t *in = region_of(host);
+    r[15] = xlat_guest_pc(host);
+    r[12] = s[XLAT_S18];
+    if (!r[15]) return false;
+    for (uint32_t k = 0; k < again.n; k++) if (place(in, k) <= host) at = place(in, k);
+    while (at < host) {                                 /* did scratch() put a register aside for this instruction? */
+        const uint16_t *p = (const uint16_t *)(uintptr_t)at;
+        if ((p[1] & 0xfff) == 0xa90 && p[0] == 0xee09) u = p[1] >> 12;
+        if ((p[1] & 0xfff) == 0xa90 && p[0] == 0xee19) u = ~0u;
+        at += p[0] >= 0xe800 ? 4 : 2;
+    }
+    if (u < 15) r[u] = s[XLAT_S19];
+    return true;
 }
 
 /* The instruction at `host` used a low pointer: from now on with an address check. Its

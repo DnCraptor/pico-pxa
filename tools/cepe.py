@@ -31,6 +31,8 @@ SECTIONS {
     . = ALIGN(0x1000);
     .rdata : { *(.rodata .rodata.*) . = ALIGN(4); __imports = .; . += %(import_bytes)d; __exports = .; . += %(export_bytes)d; }
     . = ALIGN(0x1000);
+    .pdata : { *(.pdata) }
+    . = ALIGN(0x1000);
     .data  : { *(.iat) *(.data .data.*) . = ALIGN(4); LONG(0) }
     .bss   : { *(.bss .bss.* COMMON) . = ALIGN(4); }
     __end = .;
@@ -195,6 +197,9 @@ def main():
             end = rsrc + len(res)
 
     text, rdata, data, bss = (e.section(s) for s in ('.text', '.rdata', '.data', '.bss'))
+    pdata = e.section('.pdata') if '.pdata' in e.name else (0, 0, b'')
+    listed = sorted(struct.iter_unpack('<II', pdata[2]), key=lambda f: f[0] & ~1)         # sources with __try say where their functions are
+    pdata = (pdata[0], pdata[1], b''.join(struct.pack('<II', *f) for f in listed))
     imp = e.sym['__imports']
     b = bytearray(size)
     at, tables = 20 * (len(dlls) + 1), []
@@ -239,6 +244,9 @@ def main():
 
     secs = [(b'.text', text, 0x60000020), (b'.rdata', rdata, 0x40000040), (b'.data', (data[0], bss[0] + bss[1] - data[0], data[2]), 0xc0000040)]
     dirs = [(0, 0)] * 16
+    if listed:
+        secs.insert(2, (b'.pdata', pdata, 0x40000040))
+        dirs[3] = (pdata[0] - BASE, pdata[1])
     dirs[0] = (exp - BASE, export_bytes) if exports else (0, 0)
     dirs[1] = (imp - BASE, 20 * (len(dlls) + 1))
     dirs[12] = (first - BASE, len(need) * 4 + (len(dlls) - 1) * 4)

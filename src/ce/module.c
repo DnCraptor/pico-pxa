@@ -304,11 +304,12 @@ const ce_module_t *ce_module_of(u32 h) {
     module_t *m;
     return !h || h == exe.base ? &exe : (m = of_handle(h)) ? &m->pe : NULL;
 }
-bool ce_module_at(u32 a) {
+const ce_module_t *ce_module_with(u32 a) {
     const module_t *m = first;
     while (m && a - m->pe.base >= m->pe.size) m = m->next;
-    return m || a - exe.base < exe.size;
+    return m ? &m->pe : a - exe.base < exe.size ? &exe : NULL;
 }
+bool ce_module_at(u32 a) { return ce_module_with(a) != NULL; }
 bool ce_where(u32 a, char *to, u32 cap) {
     const module_t *m = NULL;
     const WCHAR *name = exe_path + folder(exe_path);

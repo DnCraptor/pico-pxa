@@ -54,6 +54,7 @@ typedef struct ce_thread {
     void *section;                              /* WAITING_CS */
     u32 fn, arg, handle;
     void *stack;
+    u32 top;                                    /* where it ends */
 } ce_thread_t;
 
 typedef enum { FREE, EVENT, MUTEX, SEMAPHORE, THREAD, PROCESS } type_t;
@@ -233,6 +234,7 @@ static void set_up(ce_thread_t *t, void *pc, u32 lo, u32 hi) {
     f[7] = 0x01000000;
     t->context.sp = (u32)(uintptr_t)f;
     t->context.limit = lo;
+    t->top = hi;
 }
 
 /* ---- objects and handles ---- */
@@ -672,36 +674,10 @@ void ce_threads_init(u32 *process) {
     ce_thread_kdata(&main_thread.data, main_thread.handle);
 }
 
-/* ---- the program's faults ---- */
+/* ---- for seh.c ---- */
 
-bool ce_fault(u32 *frame, const u32 *r4_11, u32 exc_return, ce_fault_t *f) {
-    enum { FRAME = 26 };                        /* words, with s0-s15 */
-    u32 cfsr = *(volatile u32 *)0xe000ed28, pc = frame[6], limit;
-    bool full = exc_return >> 2 & 1 && cfsr & CE_STACK_FULL;
-    __asm__ volatile("mrs %0, psplim" : "=r"(limit));
-    if (full && (u32)(uintptr_t)frame - limit < 8) {     /* no room for the frame either: it is not there, but the return takes one */
-        memset(frame, 0, FRAME * sizeof *frame);
-        pc = 0;
-    }
-    memcpy(f->r, frame, 16);
-    memcpy(f->r + 4, r4_11, 32);
-    f->r[12] = frame[4];
-    f->r[13] = (u32)(uintptr_t)(frame + (exc_return >> 4 & 1 ? 8 : FRAME)) + (frame[7] >> 9 & 1) * 4;
-    f->r[14] = frame[5];
-    f->r[15] = pc;
-    f->cfsr = cfsr;                             /* MMFAR, BFAR: if they are valid */
-    f->address = cfsr >> 7 & 1 ? *(volatile u32 *)0xe000ed34 : cfsr >> 15 & 1 ? *(volatile u32 *)0xe000ed38 : 0;
-    f->guest = xlat_guest_pc(pc);
-    if (!f->guest) f->guest = xlat_at & ~1u;                        /* bit 0: Thumb code */
-    /* On the main stack the translator and the interpreter run, on the program's its own code and the
-     * API with what the program gave it. In an interrupt it is not the program's fault. */
-    if (!running || !(exc_return >> 3 & 1)) return false;
-    frame[0] = (u32)CE_ACCESS_VIOLATION;
-    frame[6] = (u32)(uintptr_t)xlat_exit & ~1u;
-    frame[7] = 1 << 24;
-    *(volatile u32 *)0xe000ed28 = cfsr;         /* write one to clear */
-    return true;
-}
+bool ce_threads_running(void) { return running; }
+void ce_stack_of_thread(u32 *lo, u32 *hi) { *lo = ce_current->context.limit; *hi = ce_current->top; }
 
 static u32 stopped(u32 pc[XLAT_STOPPED]) {
     u32 n = 0;
@@ -722,6 +698,7 @@ u32 ce_threads_run(u32 entry, u32 lo, u32 hi, const u32 args[4]) {
     set_up(&pausing, pause_loop, (u32)(uintptr_t)pause_stack, (u32)(uintptr_t)(pause_stack + 32));
     pause_wanted = false;
     main_thread.context.limit = lo;
+    main_thread.top = hi;
     since = plat_ticks();
     next_time = since + CE_QUANTUM;
     timed = true;

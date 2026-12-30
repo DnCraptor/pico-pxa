@@ -17,6 +17,7 @@ int FreeLibrary(HANDLE), LoadStringW(HANDLE, DWORD, WCHAR *, int);
 void FreeLibraryAndExitThread(HANDLE, DWORD) __attribute__((noreturn));
 void *GetProcAddressW(HANDLE, const WCHAR *), *GetProcAddressA(HANDLE, const char *);
 DWORD GetModuleFileNameW(HANDLE, WCHAR *, DWORD), GetLastError(void), GetTickCount(void);
+void *LocalAlloc(DWORD, DWORD), *LocalFree(void *);
 HANDLE FindResourceW(HANDLE, const WCHAR *, const WCHAR *), LoadResource(HANDLE, HANDLE);
 DWORD SizeofResource(HANDLE, HANDLE);
 HANDLE CreateThread(void *, DWORD, DWORD (*)(void *), void *, DWORD, DWORD *);
@@ -147,6 +148,19 @@ static void loaded(void) {
     line(L"it stays until all have freed it", FreeLibrary(g) && FreeLibrary(g) && FreeLibrary(g) && told("") && GetModuleHandleW(L"gamma") == g);
     line(L"then DllMain is told, and it is gone", FreeLibrary(g) && told("g0-") && !GetModuleHandleW(L"gamma") && !FreeLibrary(g) && GetLastError() == ERROR_INVALID_HANDLE);
     g2 = LoadLibraryW(L"gamma2");
+    if (g2 != g) {                              /* the heap has had a better place for it: then the first one has to go there */
+        HANDLE there = g2;
+        FreeLibrary(g2);
+        for (unsigned n = 0; g != there && n < 1024; n += 8) {
+            void *other = LocalAlloc(0, n);
+            g = LoadLibraryW(L"gamma");
+            FN(g, int, L"gamma_id", 1);
+            FreeLibrary(g);
+            LocalFree(other);
+            n_log = 0;
+        }
+        g2 = LoadLibraryW(L"gamma2");
+    }
     line(L"another one in its place", g2 == g && FN(g2, int, L"gamma_id", 1) == 22 && FN(g2, int, L"gamma_id", 0) == 4);
     g = LoadLibraryW(L"gamma");
     line(L"both", g != g2 && FN(g, int, L"gamma_id", 1) == 11 && FN(g2, int, L"gamma_id", 1) == 22);

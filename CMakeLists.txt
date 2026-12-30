@@ -106,7 +106,7 @@ endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
 set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/sound.c src/ui.c src/card.c src/usb.c
-    src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/file.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
+    src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/seh.c src/ce/file.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
     src/ce/control.c src/ce/button.c src/ce/edit.c src/ce/list.c src/ce/combo.c src/ce/scroll.c src/ce/caret.c src/ce/dialog.c src/ce/menu.c src/ce/filedlg.c
     src/ce/common.c src/ce/imagelist.c src/ce/icons.c src/ce/toolbar.c src/ce/header.c src/ce/listview.c src/ce/treeview.c src/ce/tabs.c src/ce/date.c
     src/ce/arrays.c src/ce/aygshell.c src/ce/locale.c src/ce/sock.c src/ce/ole32.c src/ce/shell.c src/ce/launch.c

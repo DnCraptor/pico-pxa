@@ -60,6 +60,7 @@ void ce_modules_thread(bool starts);            /* in that thread, else it ends 
 /* "alpha.dll + 12ab": what lies at this address of the program's; false: no module */
 bool ce_where(uint32_t address, char *to, uint32_t cap);
 bool ce_module_at(uint32_t address);             /* the EXE or a DLL of its own */
+const ce_module_t *ce_module_with(uint32_t address);            /* that one, NULL: none */
 
 /* ---- coredll.c ---- */
 
@@ -110,13 +111,30 @@ void ce_isr_systick(void);
  * it can, plat_paused() is called, once, on the main stack; the program goes on when that returns.
  * Nothing if no program runs. */
 void ce_pause(void);
-/* From the fault handlers, with the stacked frame: writes down what happened. true: the fault is the
- * program's or that of native code it called, and on return from it the program ends with
- * CE_ACCESS_VIOLATION. false: no program runs, or it was in an interrupt: the board has to start again. */
-typedef struct { uint32_t r[16], cfsr, address, guest; } ce_fault_t;
-enum { CE_ACCESS_VIOLATION = (int)0xc0000005, CE_ILLEGAL_INSTRUCTION = (int)0xc000001d };
+bool ce_threads_running(void);
+void ce_stack_of_thread(uint32_t *lo, uint32_t *hi);
+
+/* ---- seh.c ---- */
+
+typedef struct {
+    uint32_t r[16], cfsr, address, guest;       /* guest: near this address of the program's code */
+    uint32_t insn;                              /* undefined: this instruction (as xlat_undefined() has it), or 0: no code at `address` */
+    bool undefined, caught;                     /* caught: the program itself has seen to it */
+} ce_fault_t;
+enum { CE_ACCESS_VIOLATION = (int)0xc0000005, CE_ILLEGAL_INSTRUCTION = (int)0xc000001d, CE_DIVISION_BY_ZERO = (int)0xc0000094 };
 enum { CE_STACK_FULL = 1 << 20 };              /* in cfsr */
+/* From the fault handlers, with the stacked frame: writes down what happened, in `f`, which has to stay.
+ * true: the fault is the program's or that of native code it called, and on return from it its
+ * handlers are asked; it goes on, or ends with CE_ACCESS_VIOLATION. false: no program runs, or it was in
+ * an interrupt: the board has to start again. */
 bool ce_fault(uint32_t *frame, const uint32_t *r4_11, uint32_t exc_return, ce_fault_t *f);
+/* The same for xlat_undefined(), with its arguments. */
+void __attribute__((noreturn)) ce_undefined(const xlat_regs_t *r, uint32_t insn, ce_fault_t *f);
+/* RaiseException() for whoever called the API function that is running: only from one that has not
+ * used s16-s31, as no function without floating point does. */
+void __attribute__((noreturn)) ce_raise(uint32_t code);
+void ce_seh_init(void);                         /* a new program */
+bool ce_plain(uint32_t fn);                     /* xlat_plain_hook: coredll_tab.c */
 
 /* A handle for something of another part, which `close` gets with the last CloseHandle or when the
  * program ends. 0: no more handles. */

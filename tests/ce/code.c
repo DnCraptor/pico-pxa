@@ -110,6 +110,28 @@ static void blocks(void) {
 
 /* ---- DLLs that are there for a few of their functions ---- */
 
+typedef struct { WCHAR type, reserved[3]; DWORD value[2]; } VARIANT;
+static DWORD references;
+static DWORD add_reference(void *self) { (void)self; return ++references; }
+static DWORD release(void *self) { (void)self; return --references; }
+static void strings(void) {                     /* OLEAUT32.dll: strings that know their length */
+    HANDLE a = LoadLibraryW(L"oleaut32.dll");
+    WCHAR *(*alloc)(const WCHAR *) = GetProcAddressW(a, L"SysAllocString"), *(*bytes)(const char *, DWORD) = GetProcAddressW(a, L"SysAllocStringByteLen"), *(*some)(const WCHAR *, DWORD) = GetProcAddressW(a, L"SysAllocStringLen");
+    DWORD (*length)(const WCHAR *) = GetProcAddressW(a, L"SysStringLen"), (*size)(const WCHAR *) = GetProcAddressW(a, L"SysStringByteLen"), (*again)(WCHAR **, const WCHAR *) = GetProcAddressW(a, L"SysReAllocString");
+    DWORD (*clear)(VARIANT *) = GetProcAddressW(a, L"VariantClear"), (*copy)(VARIANT *, const VARIANT *) = GetProcAddressW(a, L"VariantCopy");
+    void (*end)(WCHAR *) = GetProcAddressW(a, L"SysFreeString");
+    WCHAR *s = alloc(L"some text"), *b = bytes("abc", 3), *l = some(L"a\0b", 3), *t = s;
+    line(L"oleaut32.dll", a && s && b && l && length(s) == 9 && size(s) == 18 && !s[9] && size(b) == 3 && length(b) == 1 && length(l) == 3 && l[2] == 'b' && !l[3] && !length(0) && !alloc(0));
+    line(L"another text", again(&t, t + 5) && length(t) == 4 && t[0] == 't' && !t[4]);
+    static const void *methods[3] = { 0, add_reference, release };
+    const void *const *object = methods;
+    VARIANT v = { 8, { 0 }, { (DWORD)t } }, w = { 0 }, o = { 13, { 0 }, { (DWORD)&object } };
+    int ok = !copy(&w, &v) && w.type == 8 && w.value[0] != v.value[0] && length((WCHAR *)w.value[0]) == 4 && !clear(&v) && !v.type;
+    ok &= !copy(&w, &o) && w.type == 13 && references == 1 && !clear(&w) && !references && !w.type;
+    line(L"variants", ok);
+    end(b); end(l); end(0);
+    FreeLibrary(a);
+}
 static void others(void) {
     HANDLE s = LoadLibraryW(L"ws2.dll"), o = LoadLibraryW(L"ole32.dll");
     line(L"ws2.dll, ole32.dll", s && o);
@@ -132,6 +154,7 @@ static void others(void) {
     release(p);
     FreeLibrary(o);
     FreeLibrary(s);
+    strings();
 }
 
 int WinMainCRTStartup(void) {

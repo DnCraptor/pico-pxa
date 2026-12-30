@@ -26,7 +26,7 @@ void __attribute__((noreturn)) quit(uint32_t code);
 uint32_t ticks(void);               /* 20 MHz */
 void stats(void);
 bool fault_ends(uint32_t *frame, uint32_t *r4_11, uint32_t exc);
-void undefined_ends(void);
+void undefined_ends(const xlat_regs_t *r, uint32_t w);
 void host_init(void);               /* the MPU and the timer: once the program is loaded */
 const char *host_argument(const char **rest);       /* the program; *rest: what follows, or NULL */
 

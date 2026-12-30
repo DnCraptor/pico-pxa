@@ -26,7 +26,7 @@ enum { ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_TOO_MANY_OPEN_F
        ERROR_NOT_ENOUGH_MEMORY = 8, ERROR_NOT_SAME_DEVICE = 17, ERROR_NO_MORE_FILES = 18, ERROR_WRITE_PROTECT = 19,
        ERROR_NOT_READY = 21, ERROR_GEN_FAILURE = 31, ERROR_SHARING_VIOLATION = 32, ERROR_DEV_NOT_EXIST = 55, ERROR_FILE_EXISTS = 80,
        ERROR_INVALID_PARAMETER = 87, ERROR_DISK_FULL = 112, ERROR_INSUFFICIENT_BUFFER = 122, ERROR_INVALID_NAME = 123,
-       ERROR_NEGATIVE_SEEK = 131, ERROR_DIR_NOT_EMPTY = 145, ERROR_ALREADY_EXISTS = 183 };
+       ERROR_NEGATIVE_SEEK = 131, ERROR_DIR_NOT_EMPTY = 145, ERROR_ALREADY_EXISTS = 183, ERROR_NOACCESS = 998 };
 
 static u32 fail(u32 error) { ce_last_error = error; return 0; }
 static u32 done(FRESULT r) {                    /* TRUE, or FALSE and the reason */
@@ -195,6 +195,8 @@ static FRESULT lengthen(file_t *f) {
     return r;
 }
 
+/* An exception in the middle of the card's work would leave that in pieces */
+static bool memory(u32 a, u32 n, bool write) { return plat_readable((u32)(uintptr_t)G(void, a), n, write) || fail(ERROR_NOACCESS); }
 u32 ce_ReadFile(u32 h, u32 to, u32 n, u32 got, u32 overlapped) {
     file_t *f = file(h);
     UINT k = 0;
@@ -203,6 +205,7 @@ u32 ce_ReadFile(u32 h, u32 to, u32 n, u32 got, u32 overlapped) {
     if (!f) return 0;
     if (!(f->access & CE_READ_ACCESS)) return fail(ERROR_ACCESS_DENIED);
     if (!n || f->pos >= f_size(&f->f)) return 1;                /* the end is not an error */
+    if (!memory(to, f_size(&f->f) - f->pos < n ? (u32)(f_size(&f->f) - f->pos) : n, true)) return 0;
     FRESULT r = go(f);
     if (r == FR_OK) r = f_read(&f->f, G(void, to), n, &k);
     f->pos += k;
@@ -217,6 +220,7 @@ u32 ce_WriteFile(u32 h, u32 from, u32 n, u32 put, u32 overlapped) {
     if (!f) return 0;
     if (!(f->access & CE_WRITE_ACCESS)) return fail(ERROR_ACCESS_DENIED);
     if (!n) return 1;
+    if (!memory(from, n, false)) return 0;
     FRESULT r = f->pos > f_size(&f->f) ? lengthen(f) : go(f);
     if (r == FR_OK) r = f_write(&f->f, G(const void, from), n, &k);
     f->pos += k;

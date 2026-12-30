@@ -19,7 +19,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c; exe shell --rc ce/shell.rc ce/shell.c
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
@@ -167,7 +167,12 @@ one_fault() { # name [--thumb]: the program ends, its file is closed, and the ne
     if grep '^the last\|^exit' "$B/$1.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/$1.got"; then echo "ok   $1  $(grep -c '^fault: ' "$B/$1.out") faults"
     else echo "FAIL $1"; cat "$B/$1.got" "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_common one_dll one_wave one_shell
+one_seh() { # name harness [--reloc] [--thumb]: it catches its exceptions, then what nobody catches ends it
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/seh.S ce/seh.c && for i in "" raise throw terminate filter; do timeout 60 bash -c "m33 $2 '$B/$1.exe' $i" || true; done > "$B/$1.out" 2>&1
+    if [ "$(grep '^exit code\|wrong$\|WRONG\|^\[ce\] exc\|own end' "$B/$1.out" | tr -d '\r' | sed 's/, test.exe + [0-9a-f]*$//' | paste -sd,)" = '0 wrong,exit code 0,[ce] exception 1234,exit code 4660,[ce] exception e06d7363, C++ .?AVthing@@,exit code 3765269347,the program'"'"'s own end,exit code 3,exit code 3221225477' ]
+    then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | head -1)"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
@@ -178,6 +183,7 @@ export B G LOW HIGH CASES
   echo one_shell shell ce; echo one_shell shell-hard hard --reloc; echo one_shell shell-thumb hard --thumb
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
+  echo one_seh seh ce; echo one_seh seh-hard hard; echo one_seh seh-hard-moved hard --reloc; echo one_seh seh-thumb hard --thumb
   echo one_threads code ce; echo one_threads code-hard hard --reloc; echo one_threads code-thumb hard --thumb
   echo one_ce thumb --thumb; echo one_ce thumb-moved --reloc --thumb; echo one_files files-thumb hard --thumb; echo one_window window-thumb hard --thumb
   echo one_dialog dialog-thumb hard --reloc --thumb; echo one_common common-thumb hard --thumb; echo one_dll dll-thumb hard --thumb
