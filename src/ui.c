@@ -271,6 +271,10 @@ static void draw_files(void) {
     }
     window_line(FILE_ROWS + 3, ST_TITLE, "  \x18\x19: file  Enter: run or open  Backspace: up  Esc: back");
 }
+static bool can_run(const char *name) {         /* a program, a shortcut to one, or what installs one */
+    const size_t n = strlen(name);
+    return n > 4 && (!strcasecmp(name + n - 4, ".exe") || !strcasecmp(name + n - 4, ".lnk") || !strcasecmp(name + n - 4, ".cab"));
+}
 static void read_folder(void) {
     FFDIR d;
     FILINFO fi;
@@ -285,7 +289,7 @@ static void read_folder(void) {
         while (n_entries < MAX_ENTRIES && f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
             size_t n = strlen(fi.fname);
             bool dir = fi.fattrib & AM_DIR;
-            if (n >= sizeof entries->name || fi.fattrib & AM_HID || (!dir && (n < 4 || strcasecmp(fi.fname + n - 4, ".exe")))) continue;
+            if (n >= sizeof entries->name || fi.fattrib & AM_HID || (!dir && !can_run(fi.fname))) continue;
             strcpy(entries[n_entries].name, fi.fname);
             entries[n_entries++].folder = dir;
         }

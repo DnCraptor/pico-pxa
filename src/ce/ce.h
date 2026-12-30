@@ -155,6 +155,14 @@ typedef struct { WCHAR path[CE_ARGS], args[CE_ARGS]; } ce_start_t;
 const WCHAR *ce_starts(const WCHAR *path, const WCHAR *args);   /* this one; its arguments, which stay */
 const ce_start_t *ce_next(void);                /* after its end: the next one, NULL: none */
 
+/* cab.c: installs a program from its CAB, while no other runs and all memory is free; it says what it does */
+bool ce_install(const WCHAR *name);
+bool ce_is_cab(const WCHAR *name);
+void ce_nobody_init(void);                      /* coredll.c: files and the registry with no program */
+
+/* A shortcut as what it is for; false: there is nothing at its end */
+bool ce_shortcut(const WCHAR *name, ce_start_t *to);
+
 void ce_files_init(const char *folder);         /* the program's \, with a / at the end: "/PXA/" */
 void ce_name_of(WCHAR *to, uint32_t cap, const char *path);     /* what the program calls FatFs's `path` */
 enum { CE_PATH_BYTES = 3 * 260 + 40 };

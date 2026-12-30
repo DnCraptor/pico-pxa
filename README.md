@@ -40,9 +40,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.50.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.50 to v1.51 for a small
-one, to v1.60 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.60.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.60 to v1.61 for a small
+one, to v1.70 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -51,13 +51,16 @@ folder, `type scummvm.ini` shows a text file, `help` the commands. A program see
 the whole card as `\Storage Card`, a USB stick as `\USB Disk`, and its registry is the text file `\PXA\registry.reg`. A program with
 windows gets the monitor, 320x240 (or 240x320) doubled, with the keyboard and the mouse; the console comes back when it ends. There is room for one program at a time: one that starts
 another, as a file manager does, is asked to close, and is started again after the other one has ended.
+A program that comes as a `.cab` is installed on the board: `run game.cab`, or choose it in Win+F12, or open it in a file manager. It goes to
+`\PXA\Program Files\...`, with its shortcuts and registry values, and the console says how to start it: `run "\Program Files\Games\Game\game.exe"`.
+`run` and Win+F12 take shortcuts (`.lnk`) too. CABs of the LZX and Quantum kinds, or for another processor than ARM, are refused, and a CAB's own setup DLL is not run.
 The keys, as in murm386; they work while a program runs too, and it stands still until the window is closed:
 
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back; the port is the computer's for that time |
 | Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice, the USB port, smooth letters (`\PXA\config.ini`) |
-| Win+F12 | devices: the card, the USB disk, a program to run (or the end of the one that runs), a restart for new firmware |
+| Win+F12 | devices: the card, the USB disk, a program to run or a `.cab` to install (or the end of the one that runs), a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 
 Without a mouse, switch on one of these in Win+F11, as in murm386. **NumPad Mouse** works while NumLock is off: 8/2/4/6

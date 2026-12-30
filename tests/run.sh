@@ -21,6 +21,7 @@ if [ "$MODE" = pxa ]; then
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
     exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c; exe font ce/font.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c; exe shell --rc ce/shell.rc ce/shell.c
+    mkdir -p ../PXA/cab; exe cab/cab ce/cab.c; python3 cab.py ../PXA/cab
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
 fi
@@ -149,6 +150,11 @@ one_shell() { # name harness [--reloc] [--thumb]: it starts itself three times
     if [ "$(grep -a '^exit code\|^\[next\]\|WRONG' "$B/$1.out" | tr -d '\r' | paste -sd,)" = 'exit code 0,[next] \shell.exe opened "\a shell test.pxt",exit code 0,[next] \Storage Card\PXA\test.exe ,exit code 0,[next] \Storage Card\PXA\shell.exe last,exit code 0' ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"
     else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
+one_cab() { # name harness [--reloc] [--thumb]: it opens the CABs of cab.py, and each is installed in between
+    local d="$B/$1"; mkdir -p "$d" && python3 cab.py "$d" && python3 ../tools/cepe.py -o "$d/cab.exe" "${@:3}" ce/cab.c && realpath "$d"/*.cab > "$d/cab.exe.card" && rm -f "$d/cab.exe.img" && truncate -s 2M "$d/cab.exe.img" && timeout 60 bash -c "m33 $2 '$d/cab.exe' ''" > "$B/$1.out" 2>&1 || true
+    if [ "$(grep -a '^exit code\|^installed:\|WRONG' "$B/$1.out" | tr -d '\r' | paste -sd,)" = 'exit code 0,installed: 1,exit code 0,installed: 1,exit code 0,installed: 1,exit code 0,installed: 0,exit code 0,installed: 0,exit code 0,installed: 0,exit code 0' ]
+    then echo "ok   $1  $(grep -c ': ok' "$B/$1.out") lines"; else echo "FAIL $1"; grep -av ': ok' "$B/$1.out"; return 1; fi
+}
 one_wave() { # name harness [--reloc]: what it says itself, and what was heard
     rm -f "$B/$1.exe.wav"; touch "$B/$1.exe.wav"
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/wave.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
@@ -182,7 +188,7 @@ one_seh() { # name harness [--reloc] [--thumb]: it catches its exceptions, then 
     if [ "$(grep '^exit code\|wrong$\|WRONG\|^\[ce\] exc\|own end' "$B/$1.out" | tr -d '\r' | sed 's/, test.exe + [0-9a-f]*$//' | paste -sd,)" = '0 wrong,exit code 0,[ce] exception 1234,exit code 4660,[ce] exception e06d7363, C++ .?AVthing@@,exit code 3765269347,the program'"'"'s own end,exit code 3,exit code 3221225477' ]
     then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | head -1)"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_map one_font one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_map one_font one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell one_cab
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
@@ -193,6 +199,7 @@ export B G LOW HIGH CASES
   echo one_common common ce; echo one_common common-hard hard; echo one_common common-hard-moved hard --reloc
   echo one_dll dll ce; echo one_dll dll-hard hard; echo one_dll dll-hard-moved hard --reloc
   echo one_shell shell ce; echo one_shell shell-hard hard --reloc; echo one_shell shell-thumb hard --thumb
+  echo one_cab cab ce; echo one_cab cab-hard hard --reloc; echo one_cab cab-thumb hard --thumb
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   echo one_seh seh ce; echo one_seh seh-hard hard; echo one_seh seh-hard-moved hard --reloc; echo one_seh seh-thumb hard --thumb

@@ -86,7 +86,15 @@ static const WCHAR *word(const WCHAR *s, WCHAR *to) {
 
 /* ---- the functions ---- */
 
+bool ce_is_cab(const WCHAR *name) { const WCHAR *ext = shell_last(name, '.'); return ext && !ce_wide_compare(ext, u".cab", ~0u); }
 static u32 start(const WCHAR *name, const WCHAR *args) {
+    const WCHAR *last = shell_last(name, '\\');
+    last = last ? last + 1 : name;
+    if (!ce_wide_compare(last, u"wceload.exe", ~0u) || !ce_wide_compare(last, u"wceload", ~0u)) {           /* the system's own, which we are: /options, the CAB */
+        WCHAR cab[MAX_PATH];
+        do args = word(args ? args : u"", cab); while (cab[0] == '/');
+        return ce_is_cab(cab) ? start(cab, NULL) : fail(ERROR_FILE_NOT_FOUND);
+    }
     WCHAR where[MAX_PATH];
     char at[CE_PATH_BYTES], s[96];
     if (!exists(name, where, at)) {
@@ -96,7 +104,7 @@ static u32 start(const WCHAR *name, const WCHAR *args) {
         plat_debug(" to start\n");
         return fail(ERROR_FILE_NOT_FOUND);
     }
-    if (!arm(at)) return fail(ERROR_BAD_EXE_FORMAT);
+    if (!ce_is_cab(where) && !arm(at)) return fail(ERROR_BAD_EXE_FORMAT);
     if (args && ce_wide_length(args) >= CE_ARGS) return fail(ERROR_FILENAME_EXCED_RANGE);
     if (L.wanted && !L.closes) return fail(ERROR_NOT_ENOUGH_MEMORY);        /* one is enough; but it may have been asked to close, and has not */
     put(L.next.path, where, MAX_PATH);
@@ -134,7 +142,7 @@ static u32 open_file(const WCHAR *file, const WCHAR *args) {
         ext = shell_last(where, '.');
         return ext && !ce_wide_compare(ext, u".lnk", ~0u) ? fail(ERROR_FILE_NOT_FOUND) : open_file(where, *rest ? rest : args);
     }
-    if (!ext || !ce_wide_compare(ext, u".exe", ~0u)) return start(file, args);
+    if (!ext || !ce_wide_compare(ext, u".exe", ~0u) || ce_is_cab(file)) return start(file, args);
     if (!ce_file_at(file, at)) return fail(ERROR_FILE_NOT_FOUND);
     if (!shell_class(ext, u"", class, 128) || !shell_class(class, u"\\Shell\\Open\\Command", line, MAX_PATH)) return fail(ERROR_NO_ASSOCIATION);
     const WCHAR *s = word(line, where);         /* "\a folder\a.exe" "%1" */
@@ -155,6 +163,15 @@ static u32 open_file(const WCHAR *file, const WCHAR *args) {
     }
     out[n] = 0;
     return start(where, out);
+}
+bool ce_shortcut(const WCHAR *name, ce_start_t *to) {
+    WCHAR line[MAX_PATH];
+    char at[CE_PATH_BYTES];
+    ce_nobody_init();
+    if (!ce_SHGetShortcutTarget(P(name), P(line), MAX_PATH)) return false;
+    to->args[0] = 0;
+    if (ce_file_at(line, at)) put(to->path, line, MAX_PATH); else put(to->args, word(line, to->path), CE_ARGS);
+    return ce_file_at(to->path, at);
 }
 u32 ce_ShellExecuteEx(u32 info) {
     enum { NOCLOSEPROCESS = 0x40, NO_UI = 0x400, SE_ERR_NOASSOC = 31 };

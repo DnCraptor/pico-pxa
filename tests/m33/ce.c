@@ -456,6 +456,7 @@ int main(void) {
         sayf("\n[next] %s %s\n", what, with);
         if (!back && !there) { say("it is not there\n"); continue; }
         heap_init();
+        if (there && ce_is_cab(s->path)) { f_close(&file); sayf("installed: %u\n", ce_install(s->path)); continue; }
         xlat_set_low(0, 0, 0);
         xlat_clear_const();
         xlat_flush();
