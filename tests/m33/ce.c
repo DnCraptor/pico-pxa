@@ -85,11 +85,18 @@ void plat_free(void *p) {
 #endif
     used -= block(p)->size &= ~1u;
 }
-uint32_t plat_size(const void *p) { return block(p)->want; }
+uint32_t plat_size(const void *p) {
+    const uint32_t at = (uint32_t)(uintptr_t)p, size = at & 7 || at < HEAP_LO + 8 || at >= HEAP_HI ? 0 : ((const block_t *)p)[-1].size;
+    return (size & 7) == 1 && size - 1 <= HEAP_HI - at + 8 && size - 9 - ((const block_t *)p)[-1].want < 32 ? ((const block_t *)p)[-1].want : ~0u;
+}
 uint32_t plat_memory(uint32_t *left) {
     *left = 0;
     for (uint32_t p = HEAP_LO, n; p < HEAP_HI; p += n & ~1u) { n = ((block_t *)(uintptr_t)p)->size; if (!(n & 1)) *left += n; }
     return HEAP_HI - HEAP_LO;
+}
+bool plat_readable(uint32_t from, uint32_t n, bool write) {     /* code and SRAM, "flash" and "PSRAM" */
+    const uint32_t lo = write ? 0x10100000 : 0x10000000, hi = 0x10400000, far = write ? POOL_LO : FLASH_LO;
+    return (from >= lo && from < hi && n <= hi - from) || (from >= far && from < HEAP_HI && n <= HEAP_HI - from);
 }
 void plat_debug(const char *s) { say(s); }
 #ifndef MS                                              /* clocks (50 instructions each) in a "millisecond" */

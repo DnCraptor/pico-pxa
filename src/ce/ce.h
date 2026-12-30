@@ -59,6 +59,7 @@ void ce_modules_end(void);                      /* in the last thread */
 void ce_modules_thread(bool starts);            /* in that thread, else it ends */
 /* "alpha.dll + 12ab": what lies at this address of the program's; false: no module */
 bool ce_where(uint32_t address, char *to, uint32_t cap);
+bool ce_module_at(uint32_t address);             /* the EXE or a DLL of its own */
 
 /* ---- coredll.c ---- */
 
@@ -170,8 +171,9 @@ static inline void unlock(uint32_t p) { __asm__ volatile("msr primask, %0" :: "r
 
 void *plat_alloc(uint32_t bytes, uint32_t align);       /* PSRAM; NULL when it is full */
 void plat_free(void *p);
-uint32_t plat_size(const void *p);
+uint32_t plat_size(const void *p);                     /* ~0: not one of plat_alloc()'s, or freed */
 uint32_t plat_memory(uint32_t *left);                   /* how much plat_alloc() has in all, and still */
+bool plat_readable(uint32_t from, uint32_t bytes, bool write);  /* memory that is there; to write: not flash */
 void plat_debug(const char *utf8);                      /* the debug port */
 uint32_t plat_ticks(void);                              /* milliseconds; not those in plat_paused() */
 void plat_paused(void);                                 /* see ce_pause(); it may end the program: xlat_exit() */

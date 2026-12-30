@@ -44,9 +44,11 @@ void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
     kdata.sys[1] = handle;                      /* SH_CURTHREAD */
 }
 
+static u32 told;                                /* how often the program was told of what is no block */
 u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
     const ce_module_t *exe = ce_module_of(0);
     u32 args[4] = { exe->base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
+    told = 0;
     u32 code = ce_threads_run(exe->entry, lo, hi, args);
     gwe_end();
     waves_end();
@@ -100,11 +102,24 @@ void ce_RaiseException(u32 code) {
 }
 void ce__CxxThrowException(void) { ce_RaiseException(0xe06d7363); }
 u32 ce_FlushInstructionCache(u32 process, u32 p, u32 n) { (void)process; (void)p; (void)n; xlat_flush(); return 1; }
+void ce_CacheSync(u32 flags) { (void)flags; xlat_flush(); }     /* packers say "write back", others "instructions", and mean new code */
+void ce_CacheRangeFlush(u32 p, u32 n, u32 flags) { (void)p; (void)n; (void)flags; xlat_flush(); }
 
 /* ---- memory ---- */
 
 u32 ce_malloc(u32 n) { return (u32)(uintptr_t)plat_alloc(n, 8); }
-void ce_free(u32 p) { if (p) plat_free(G(void, p)); }
+/* CE leaves alone what is no block, and programs rely on it: the player TCPMP frees a part of a structure */
+static u32 size_of(u32 p) {                     /* ~0: none, and the error */
+    u32 n = p ? plat_size(G(void, p)) : ~0u;
+    if (n == ~0u) ce_last_error = ERROR_INVALID_PARAMETER;
+    if (n == ~0u && p && told++ < 3) {
+        char s[60];
+        snprintf(s, sizeof s, "[ce] %lx is no block of the heap\n", (unsigned long)p);
+        plat_debug(s);
+    }
+    return n;
+}
+void ce_free(u32 p) { if (p && size_of(p) != ~0u) plat_free(G(void, p)); }
 u32 ce_calloc(u32 n, u32 size) {
     if (size && n > 0xffffffffu / size) return 0;
     void *p = plat_alloc(n * size, 8);
@@ -114,7 +129,8 @@ u32 ce_calloc(u32 n, u32 size) {
 u32 ce_realloc(u32 p, u32 n) {
     if (!p) return ce_malloc(n);
     if (!n) { ce_free(p); return 0; }
-    u32 have = plat_size(G(void, p));
+    u32 have = size_of(p);
+    if (have == ~0u) return 0;
     if (have >= n) return p;
     void *q = plat_alloc(n, 8);
     if (!q) return 0;
@@ -126,7 +142,7 @@ u32 ce_new(u32 n) { return ce_malloc(n); }
 void ce_delete(u32 p) { ce_free(p); }
 u32 ce_new_array(u32 n) { return ce_malloc(n); }
 void ce_delete_array(u32 p) { ce_free(p); }
-u32 ce__msize(u32 p) { return p ? plat_size(G(void, p)) : 0; }
+u32 ce__msize(u32 p) { return size_of(p); }
 /* Pages are the heap's blocks: what is reserved is there at once, and stays so until it is released */
 u32 ce_VirtualAlloc(u32 at, u32 n, u32 how, u32 access) {
     enum { COMMIT = 0x1000, RESERVE = 0x2000, PAGE = 4096 };
@@ -147,11 +163,18 @@ u32 ce_VirtualQuery(u32 at, u32 to, u32 n) {
     memcpy(G(void, to), i, sizeof i);
     return sizeof i;
 }
+u32 ce_IsBadReadPtr(u32 p, u32 n) { return n && !plat_readable((u32)(uintptr_t)G(void, p), n, false); }
+u32 ce_IsBadWritePtr(u32 p, u32 n) { return n && !plat_readable((u32)(uintptr_t)G(void, p), n, true); }
+/* In CE nothing lies right before or after a module: whoever looks for its first and last page stops there */
+u32 ce_IsBadCodePtr(u32 p) {
+    enum { PAGE = 4096 };
+    return !ce_module_at(p) && (ce_module_at(p - PAGE) || ce_module_at(p + PAGE) || ce_IsBadReadPtr(p, 4));
+}
 
 enum { LMEM_ZEROINIT = 0x40, HEAP_ZERO_MEMORY = 8 };
 u32 ce_LocalAlloc(u32 flags, u32 n) { return flags & LMEM_ZEROINIT ? ce_calloc(1, n) : ce_malloc(n); }
-u32 ce_LocalFree(u32 p) { ce_free(p); return 0; }
-u32 ce_LocalSize(u32 p) { return p ? plat_size(G(void, p)) : 0; }
+u32 ce_LocalFree(u32 p) { if (!p) return 0; if (size_of(p) == ~0u) return p; plat_free(G(void, p)); return 0; }
+u32 ce_LocalSize(u32 p) { u32 n = size_of(p); return n == ~0u ? 0 : n; }
 u32 ce_LocalReAlloc(u32 p, u32 n, u32 flags) {
     u32 have = ce_LocalSize(p), q = ce_realloc(p, n);
     if (q && flags & LMEM_ZEROINIT && n > have) ce_fill(G(char, q) + have, 0, n - have);
@@ -162,8 +185,8 @@ u32 ce_HeapCreate(u32 options, u32 initial, u32 max) { (void)options; (void)init
 u32 ce_HeapDestroy(u32 heap) { (void)heap; return 1; }
 u32 ce_HeapAlloc(u32 heap, u32 flags, u32 n) { (void)heap; return flags & HEAP_ZERO_MEMORY ? ce_calloc(1, n) : ce_malloc(n); }
 u32 ce_HeapReAlloc(u32 heap, u32 flags, u32 p, u32 n) { (void)heap; return ce_LocalReAlloc(p, n, flags & HEAP_ZERO_MEMORY ? LMEM_ZEROINIT : 0); }
-u32 ce_HeapFree(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; ce_free(p); return 1; }
-u32 ce_HeapSize(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; return ce_LocalSize(p); }
+u32 ce_HeapFree(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; return !ce_LocalFree(p); }
+u32 ce_HeapSize(u32 heap, u32 flags, u32 p) { (void)heap; (void)flags; return size_of(p); }
 
 u32 ce_memcpy(u32 d, u32 s, u32 n) { ce_copy(G(void, d), G(void, s), n); return d; }    /* CE's lets them overlap */
 u32 ce_memmove(u32 d, u32 s, u32 n) { ce_copy(G(void, d), G(void, s), n); return d; }

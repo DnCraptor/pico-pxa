@@ -84,13 +84,27 @@ void *plat_alloc(uint32_t n, uint32_t align) {
 }
 void plat_free(void *p) {
     void *raw = ((head_t *)p - 1)->raw;
+    ((head_t *)p - 1)->raw = NULL;              /* a second time it is no block */
     used -= mspace_usable_size(raw) + 4;
     mspace_free(heap, raw);
 }
-uint32_t plat_size(const void *p) { return ((const head_t *)p - 1)->bytes; }
+uint32_t plat_size(const void *p) {             /* any address: what a program frees need not be a block */
+    const uint32_t at = (uintptr_t)p, lo = (uintptr_t)pool + image;
+    const uint32_t end = (uintptr_t)pool + sizeof pool;
+    if (!heap || at & 7 || at < lo + sizeof(head_t) || at >= end) return ~0u;
+    const head_t *h = (const head_t *)p - 1;
+    const uint32_t raw = (uintptr_t)h->raw, align = at - raw;
+    if (raw & 7 || raw < lo || raw >= at || align & (align - 1)) return ~0u;
+    const uint32_t room = mspace_usable_size(h->raw);           /* 0: free */
+    return room >= align && room <= end - raw && h->bytes <= room - align ? h->bytes : ~0u;
+}
 uint32_t plat_memory(uint32_t *left) {
     *left = sizeof pool - image - used;
     return sizeof pool - image;
+}
+bool plat_readable(uint32_t from, uint32_t n, bool write) {
+    const uint32_t lo = write ? PSRAM : XIP_BASE, hi = PSRAM + (8u << 20);              /* the PSRAM follows the flash */
+    return (from >= lo && from < hi && n <= hi - from) || (from >= SRAM_BASE && from < SRAM_END && n <= SRAM_END - from);
 }
 
 /* ---- an image that starts in flash ---- */

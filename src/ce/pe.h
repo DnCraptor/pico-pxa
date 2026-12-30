@@ -46,7 +46,7 @@ ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m);
 
 /* Then it gets its imports. The address of one: name is NULL if it is by ordinal. 0: not there. */
 typedef uint32_t (*ce_import_t)(const ce_module_t *m, const char *dll, uint32_t ordinal, const char *name);
-ce_error_t ce_bind(ce_module_t *m, ce_import_t import);
+ce_error_t ce_bind_imports(ce_module_t *m, ce_import_t import);
 const char *ce_needs(const ce_module_t *m, uint32_t i);         /* the DLLs it imports from, i = 0, 1...; NULL: no more */
 
 /* An export: guest address, 0 if there is none. One inside of the export table itself is the name of

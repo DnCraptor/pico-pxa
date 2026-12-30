@@ -104,7 +104,7 @@ const char *ce_needs(const ce_module_t *m, uint32_t i) {
     return import_of(m, i, &d) && d.dll ? text(m, d.dll) : NULL;
 }
 
-ce_error_t ce_bind(ce_module_t *m, ce_import_t import) {
+ce_error_t ce_bind_imports(ce_module_t *m, ce_import_t import) {
     import_t d;
     for (uint32_t i = 0; m->imports; i++) {
         if (!import_of(m, i, &d)) return CE_BAD;

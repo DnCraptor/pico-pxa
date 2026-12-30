@@ -1,0 +1,144 @@
+/*
+ * pico-pxa: what a player with its own code generator needs, found with TCPMP 0.72: code that is written anew at
+ * the same place, the first and last page of a module, a free() of what is no block, WS2.dll and ole32.dll without
+ * a network and without objects. Every line ends with "ok" if it is right; the exit code is the number of lines
+ * that are not.
+ * SPDX-License-Identifier: MIT
+ */
+typedef unsigned short WCHAR;
+typedef unsigned int DWORD;
+typedef void *HANDLE;
+
+void NKDbgPrintfW(const WCHAR *, ...);
+void *VirtualAlloc(void *, DWORD, DWORD, DWORD);
+int VirtualFree(void *, DWORD, DWORD), VirtualProtect(void *, DWORD, DWORD, DWORD *);
+int FlushInstructionCache(HANDLE, const void *, DWORD);
+void CacheRangeFlush(void *, DWORD, DWORD);
+int IsBadCodePtr(const void *), IsBadReadPtr(const void *, DWORD), IsBadWritePtr(void *, DWORD);
+void *LocalAlloc(DWORD, DWORD), *LocalFree(void *);
+DWORD LocalSize(void *), GetLastError(void);
+void SetLastError(DWORD), free(void *);
+void *malloc(DWORD), *realloc(void *, DWORD);
+HANDLE LoadLibraryW(const WCHAR *), GetModuleHandleW(const WCHAR *);
+void *GetProcAddressW(HANDLE, const WCHAR *);
+int FreeLibrary(HANDLE), strcmp(const char *, const char *);
+
+static int bad;
+static void line(const WCHAR *what, int ok) {
+    NKDbgPrintfW(L"%s: %s\r\n", what, ok ? L"ok" : L"WRONG");
+    bad += !ok;
+}
+
+/* ---- code that the program writes ---- */
+
+static void (*CacheSync)(DWORD);                /* asked for by name, as players do */
+static void sync(int how, void *p, DWORD n) {
+    if (how == 0) FlushInstructionCache((HANDLE)0x42, p, n);
+    else if (how == 1) CacheSync(2);            /* "discard the instructions" */
+    else if (how == 2) CacheSync(4);            /* "write the data back": what UPX says */
+    else CacheRangeFlush(p, n, 2);
+}
+/* x * a + b, in a loop that adds them up: another loop each time, at the same place */
+typedef DWORD (*loop_t)(DWORD n, DWORD x);
+static DWORD *write_loop(DWORD *p, DWORD a, DWORD b, DWORD pad) {
+    *p++ = 0xe3a02000;                          /* mov r2, #0 */
+    *p++ = 0xe3a03000 | a;                      /* mov r3, #a */
+    DWORD *top = p;
+    *p++ = 0xe0222391;                          /* mla r2, r1, r3, r2 */
+    *p++ = 0xe2822000 | b;                      /* add r2, r2, #b */
+    while (pad--) *p++ = 0xe2411000;            /* sub r1, r1, #0: a place further for the rest */
+    *p++ = 0xe2500001;                          /* subs r0, r0, #1 */
+    *p = 0x1a000000 | (((DWORD)(top - p) - 2) & 0xffffff);      /* bne top */
+    p++;
+    *p++ = 0xe1a00002;                          /* mov r0, r2 */
+    *p++ = 0xe12fff1e;                          /* bx lr */
+    return p;
+}
+static void written(void) {
+    static const WCHAR *const name[4] = { L"new code, FlushInstructionCache", L"new code, CacheSync(2)", L"new code, CacheSync(4)", L"new code, CacheRangeFlush" };
+    CacheSync = GetProcAddressW(GetModuleHandleW(L"coredll.dll"), L"CacheSync");
+    line(L"CacheSync by its name", CacheSync != 0);
+    if (!CacheSync) return;
+    DWORD *code = VirtualAlloc(0, 4096, 0x1000, 0x40), was;
+    for (int how = 0; how < 4; how++) {
+        int right = 0;
+        for (DWORD i = 1; i <= 40; i++) {
+            VirtualProtect(code, 4096, 4, &was);
+            DWORD *end = write_loop(code, i, i * 3, i % 7);
+            VirtualProtect(code, 4096, 0x20, &was);
+            sync(how, code, (end - code) * 4);
+            right += ((loop_t)code)(25, i + 9) == 25 * ((i + 9) * i + i * 3);
+        }
+        line(name[how], right == 40);
+    }
+    VirtualFree(code, 0, 0x8000);
+}
+
+/* ---- memory that is there ---- */
+
+static DWORD value = 5;
+static void pages(void) {
+    enum { PAGE = 4096 };
+    DWORD low = (DWORD)written & ~(PAGE - 1u), high = low;
+    char here[8];
+    while (!IsBadCodePtr((void *)(low - PAGE)) && high - low < 0x100000) low -= PAGE;
+    while (!IsBadCodePtr((void *)high) && high - low < 0x100000) high += PAGE;
+    line(L"the pages of a module", high - low >= PAGE && high - low <= 0x20000 && (DWORD)&value < high && low <= (DWORD)written);
+    line(L"IsBadReadPtr", !IsBadReadPtr(here, 8) && !IsBadReadPtr(&value, 4) && !IsBadReadPtr((void *)written, 4) && !IsBadReadPtr(0, 0) && IsBadReadPtr(0, 4) && IsBadReadPtr((void *)0x70001234, 4) &&
+         IsBadReadPtr(here, 0x80000000));
+    line(L"IsBadWritePtr", !IsBadWritePtr(here, 8) && !IsBadWritePtr(&value, 4) && IsBadWritePtr((void *)0x70001234, 4) && IsBadWritePtr((void *)0x100, 4));
+}
+
+/* ---- free() of what is no block ---- */
+
+static void blocks(void) {
+    struct { DWORD head[4], part[8]; } *p = LocalAlloc(0x40, sizeof *p);
+    for (int i = 0; i < 8; i++) p->part[i] = i + 1;
+    SetLastError(0);
+    void *left = LocalFree(p->part);
+    line(L"LocalFree inside a block", left == p->part && GetLastError() == 87 && LocalSize(p) == sizeof *p);
+    free(&p->part[1]);
+    free(&p->part[2]);
+    DWORD *q = malloc(64);
+    for (int i = 0; i < 16; i++) q[i] = ~0u;
+    int same = 1;
+    for (int i = 0; i < 8; i++) same &= p->part[i] == (DWORD)i + 1;
+    line(L"free inside a block", same && !realloc(&p->part[4], 100));
+    free(q);
+    line(L"LocalFree, once and once more", !LocalFree(p) && LocalFree(p) == p && !LocalFree(0));
+}
+
+/* ---- DLLs that are there for a few of their functions ---- */
+
+static void others(void) {
+    HANDLE s = LoadLibraryW(L"ws2.dll"), o = LoadLibraryW(L"ole32.dll");
+    line(L"ws2.dll, ole32.dll", s && o);
+    if (!s || !o) return;
+    DWORD (*ntohl)(DWORD) = GetProcAddressW(s, L"ntohl"), (*htons)(DWORD) = GetProcAddressW(s, L"htons"), (*inet_addr)(const char *) = GetProcAddressW(s, L"inet_addr");
+    const char *(*inet_ntoa)(DWORD) = GetProcAddressW(s, L"inet_ntoa");
+    line(L"the order of bytes", ntohl(0x01020304) == 0x04030201 && htons(0x1234) == 0x3412);
+    line(L"addresses", inet_addr("192.168.1.20") == 0x1401a8c0 && inet_addr("10.258") == 0x0201000a && inet_addr("0x7f.1") == 0x0100007f && inet_addr("1.2.3.256") == ~0u &&
+         inet_addr("no.host") == ~0u && inet_addr("") == ~0u && inet_addr("255.255.255.255") == ~0u && !strcmp(inet_ntoa(0x1401a8c0), "192.168.1.20"));
+    int (*WSAStartup)(DWORD, void *) = GetProcAddressW(s, L"WSAStartup"), (*WSAGetLastError)(void) = GetProcAddressW(s, L"WSAGetLastError");
+    DWORD (*socket)(int, int, int) = GetProcAddressW(s, L"socket");
+    void *(*gethostbyname)(const char *) = GetProcAddressW(s, L"gethostbyname");
+    DWORD data[101];
+    data[100] = 0x55aa;
+    line(L"no network", WSAStartup(0x101, data) == 0 && (data[0] & 0xffff) == 0x101 && data[100] == 0x55aa && socket(2, 1, 0) == ~0u && WSAGetLastError() == 10050 && !gethostbyname("host"));
+    void *(*alloc)(DWORD) = GetProcAddressW(o, L"CoTaskMemAlloc"), (*release)(void *) = GetProcAddressW(o, L"CoTaskMemFree");
+    DWORD (*init)(void *, DWORD) = GetProcAddressW(o, L"CoInitializeEx"), (*create)(const void *, void *, DWORD, const void *, void **) = GetProcAddressW(o, L"CoCreateInstance");
+    void *object = &value, *p = alloc(100);
+    line(L"no objects", init(0, 0) == 0 && p && create(data, 0, 1, data, &object) == 0x80040154 && !object);
+    release(p);
+    FreeLibrary(o);
+    FreeLibrary(s);
+}
+
+int WinMainCRTStartup(void) {
+    written();
+    pages();
+    blocks();
+    others();
+    NKDbgPrintfW(L"%d wrong\r\n", bad);
+    return bad;
+}

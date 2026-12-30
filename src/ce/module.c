@@ -194,7 +194,7 @@ static ce_error_t bind_all(void) {
     for (module_t *m = first; m && e == CE_OK; m = m->next) {
         if (m->data || m->state != LOADED || !m->pe.host) continue;
         m->state = BOUND;
-        if ((e = ce_bind(&m->pe, ce_import)) != CE_OK) say(m->path + m->name, " is no DLL\n");
+        if ((e = ce_bind_imports(&m->pe, ce_import)) != CE_OK) say(m->path + m->name, " is no DLL\n");
     }
     forget_absent();
     return e;
@@ -272,7 +272,7 @@ ce_error_t ce_modules_init(const ce_module_t *m, const WCHAR *path) {
     if (n >= MAX_PATH) n = MAX_PATH - 1;
     memcpy(exe_path, path, n * sizeof *path);
     exe_path[n] = 0;
-    ce_error_t e = ce_bind(&exe, ce_import);
+    ce_error_t e = ce_bind_imports(&exe, ce_import);
     return e == CE_OK ? bind_all() : e;
 }
 bool ce_modules_start(void) {
@@ -303,6 +303,11 @@ void ce_modules_thread(bool starts) {
 const ce_module_t *ce_module_of(u32 h) {
     module_t *m;
     return !h || h == exe.base ? &exe : (m = of_handle(h)) ? &m->pe : NULL;
+}
+bool ce_module_at(u32 a) {
+    const module_t *m = first;
+    while (m && a - m->pe.base >= m->pe.size) m = m->next;
+    return m || a - exe.base < exe.size;
 }
 bool ce_where(u32 a, char *to, u32 cap) {
     const module_t *m = NULL;

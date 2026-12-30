@@ -19,7 +19,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
@@ -118,8 +118,9 @@ one_flash() { # name harness blocks: an EXE whose first part goes into flash
     if grep -q '^exit code 0' "$B/$1.out" && grep -q "^\[ce\] 000${3}0000 bytes in flash, $3 blocks written, then 0" "$B/$1.out"; then echo "ok   $1  $(grep right "$B/$1.out")"
     else echo "FAIL $1"; cat "$B/$1.out"; return 1; fi
 }
-one_threads() { # name harness [--reloc]
-    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/threads.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
+one_threads() { # name harness [--reloc]: ce/threads.c, or ce/code.c for a name that starts with "code"
+    local f=threads; case $1 in code*) f=code;; esac
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/$f.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
 one_window() { # name harness [--reloc]
@@ -170,6 +171,7 @@ export B G LOW HIGH CASES
   echo one_dll dll ce; echo one_dll dll-hard hard; echo one_dll dll-hard-moved hard --reloc
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
+  echo one_threads code ce; echo one_threads code-hard hard --reloc; echo one_threads code-thumb hard --thumb
   echo one_ce thumb --thumb; echo one_ce thumb-moved --reloc --thumb; echo one_files files-thumb hard --thumb; echo one_window window-thumb hard --thumb
   echo one_dialog dialog-thumb hard --reloc --thumb; echo one_common common-thumb hard --thumb; echo one_dll dll-thumb hard --thumb
   echo one_threads threads-thumb hard --thumb; echo one_threads threads-thumb-moved hard --reloc --thumb; echo one_fault fault-thumb --thumb
