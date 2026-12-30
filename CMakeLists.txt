@@ -110,7 +110,7 @@ set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/
     src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/seh.c src/ce/file.c src/ce/map.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
     src/ce/control.c src/ce/button.c src/ce/edit.c src/ce/list.c src/ce/combo.c src/ce/scroll.c src/ce/caret.c src/ce/dialog.c src/ce/menu.c src/ce/filedlg.c
     src/ce/common.c src/ce/imagelist.c src/ce/icons.c src/ce/toolbar.c src/ce/header.c src/ce/listview.c src/ce/treeview.c src/ce/tabs.c src/ce/date.c
-    src/ce/arrays.c src/ce/aygshell.c src/ce/locale.c src/ce/sock.c src/ce/inet.c src/ce/url.c src/ce/http.c src/ce/ftp.c src/ce/ole32.c src/ce/shell.c src/ce/launch.c
+    src/ce/arrays.c src/ce/aygshell.c src/ce/locale.c src/ce/sock.c src/ce/inet.c src/ce/url.c src/ce/http.c src/ce/ftp.c src/ce/ole32.c src/ce/shell.c src/ce/launch.c src/ce/cab.c
     src/ce/window.c src/ce/message.c src/ce/gdi.c src/ce/region.c src/ce/text.c src/ce/fonts.c src/ce/truetype.c src/ce/ttinterp.c src/ce/font.c src/ce/font_small.c src/ce/resource.c src/ce/gx.c src/ce/wave.c
     src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)

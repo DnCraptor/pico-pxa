@@ -242,12 +242,34 @@ static void cmd_run(const char *line) {
     memcpy(path + dir, line, n);
     path[dir + n] = 0;
     ce_files_init(card_folder);
+    if (*line == '\\') {             /* a program's own way to say it: \Program Files\a.exe */
+        WCHAR name[CE_ARGS];
+        if (ce_to_utf16(name, count_of(name), path + dir) == ~0u || !ce_file_at(name, path)) { printf("no %.*s\n", (int)n, line); return; }
+    }
     line += n + (quoted && line[n]);
     line += strspn(line, " ");
     for (i = 0; line[i] && i < count_of(args) - 1; i++) args[i] = (uint8_t)line[i];
     args[i] = 0;
-    run(path, args);
+    const char *ext = strrchr(path, '.');
+    if (ext && !strcasecmp(ext, ".lnk")) {
+        static ce_start_t to __attribute__((section(".psram_bss")));
+        WCHAR name[CE_ARGS];
+        ce_name_of(name, count_of(name), path);
+        memory_reset();
+        const bool there = ce_shortcut(name, &to) && ce_file_at(to.path, path);
+        memory_reset();
+        if (!there) { printf("%s: what this shortcut is for is not there\n", path); return; }
+        run(path, to.args[0] ? to.args : args);
+    } else run(path, args);
     for (const ce_start_t *s; (s = ce_next()); ) if (card_state == CARD_HERE && ce_file_at(s->path, path)) run(path, s->args);        /* what it has started, and back */
+}
+static void install(const WCHAR *path) {
+    repeating_timer_t t;
+    memory_reset();
+    add_repeating_timer_ms(8, alive, NULL, &t);
+    ce_install(path);
+    cancel_repeating_timer(&t);
+    memory_reset();
 }
 static void run(const char *path, const WCHAR *args) {
     static FIL f;
@@ -265,6 +287,7 @@ static void run(const char *path, const WCHAR *args) {
         if (!list(folder, true)) printf("none\n");
         return;
     }
+    if (ce_is_cab(wpath)) { f_close(&f); install(wpath); return; }
     memory_reset();
     xlat_set_low(0, 0, 0);
     xlat_clear_const();
@@ -321,7 +344,7 @@ int main(void) {
         if (last.faults && !last.fault.caught) show_fault(&last.fault);
     }
     last_is(NOTHING, NULL);
-    frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, from /PXA if no folder is given");
+    frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, a shortcut to one, or a .cab, which is installed; from /PXA if no folder is given");
     frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card; /PXA without one");
     frank_console_add("type", cmd_type, "PATH: shows a text file");
     network_start();

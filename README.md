@@ -43,9 +43,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.70.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.70 to v1.71 for a small
-one, to v1.80 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.80.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.80 to v1.81 for a small
+one, to v1.90 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -54,13 +54,16 @@ folder, `type scummvm.ini` shows a text file, `help` the commands. A program see
 the whole card as `\Storage Card`, a USB stick as `\USB Disk`, and its registry is the text file `\PXA\registry.reg`. A program with
 windows gets the monitor, 320x240 (or 240x320) doubled, with the keyboard and the mouse; the console comes back when it ends. There is room for one program at a time: one that starts
 another, as a file manager does, is asked to close, and is started again after the other one has ended.
+A program that comes as a `.cab` is installed on the board: `run game.cab`, or choose it in Win+F12, or open it in a file manager. It goes to
+`\PXA\Program Files\...`, with its shortcuts and registry values, and the console says how to start it: `run "\Program Files\Games\Game\game.exe"`.
+`run` and Win+F12 take shortcuts (`.lnk`) too. CABs of the LZX and Quantum kinds, or for another processor than ARM, are refused, and a CAB's own setup DLL is not run.
 The keys, as in murm386; they work while a program runs too, and it stands still until the window is closed:
 
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back; the port is the computer's for that time |
 | Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice, the USB port, smooth letters, the network, the time zone (`\PXA\config.ini`) |
-| Win+F12 | devices: the card, the USB disk, a program to run (or the end of the one that runs), a restart for new firmware |
+| Win+F12 | devices: the card, the USB disk, a program to run or a `.cab` to install (or the end of the one that runs), a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 
 Without a mouse, switch on one of these in Win+F11, as in murm386. **NumPad Mouse** works while NumLock is off: 8/2/4/6
@@ -70,7 +73,12 @@ What a pad does not do as a mouse are keys for the program: the cross is the arr
 SNES's X, Y, L and R a Pocket PC's four buttons.
 
 Games that draw through GAPI (ScummVM, for one) have a pointer of their own, as a Pocket PC shows none, so the system's arrow is
-hidden over them. For a game that was made for the stylus alone, set **Arrow over GAPI games** to Shown in Win+F11; that works at once.
+hidden over them. Games for the stylus alone draw none, so over them it is shown: the mouse is the stylus, its left button the touch.
+
+**Programs' screen** in Win+F11 is Auto: 240x320, upright in the middle of the monitor, for a program that cannot start without `gx.dll`, as games made for
+a Pocket PC, and 320x240 for all others. The arrow, too, goes by that. Where Auto is wrong, choose `320x240` or `240x320` (for the next start), and
+**Arrow over GAPI games** Shown or Hidden (at once). A game that is to be played with the device held sideways needs `240x320, turned left` or
+`turned right`: its picture fills the monitor and the mouse goes the right way; between these three it changes at once.
 
 The code of a large program (from 1 MB) is kept in the free part of the flash, so that the PSRAM is left for its data. That
 takes about 20 seconds when the program is started for the first time, or after another one has been there. The end of the

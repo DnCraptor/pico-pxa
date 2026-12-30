@@ -46,13 +46,14 @@ static void restart(bool bootsel) {
 
 #define CONFIG "config.ini"
 enum { VIDEO_AUTO, VIDEO_HDMI, VIDEO_VGA };
-typedef struct { uint32_t video, cpu, psram, portrait, sound, volume, gapi_arrow, nes_mouse, numpad_mouse, speed, usb, smooth, network, net_speed; int32_t zone; } settings_t;    /* the clocks in MHz */
+typedef struct { uint32_t video, cpu, psram, screen, sound, volume, gapi_arrow, nes_mouse, numpad_mouse, speed, usb, smooth, network, net_speed; int32_t zone; } settings_t;    /* the clocks in MHz */
 static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, FRANK_AUDIO_AUTO, SOUND_MAX, 0, 0, 0, 4, USB_FOR_KEYBOARD, 0, NETWORK_NONE, 0, 0 }, edited;
 
 /* The clocks: this image's own, which its board is tuned for, and lower ones, always safe */
 static const uint16_t cpu_choice[] = { FRANK_CPU_MHZ, 504, 378, 252 };
 static const uint16_t psram_choice[] = { FRANK_PSRAM_MHZ, 126, 101, 84, 63 };
-static const char *const video_name[] = { "auto", "hdmi", "vga" }, *const screen_name[] = { "320x240", "240x320" };
+static const char *const video_name[] = { "auto", "hdmi", "vga" }, *const screen_name[] = { "auto", "320x240", "240x320", "240x320-left", "240x320-right" };       /* SCREEN_... */
+static const char *const arrow_name[] = { [CE_ARROW_AUTO] = "auto", [CE_ARROW_SHOWN] = "shown", [CE_ARROW_HIDDEN] = "hidden" };
 static const char *const sound_name[] = { [FRANK_AUDIO_AUTO] = "auto", [FRANK_AUDIO_I2S] = "i2s", [FRANK_AUDIO_PWM] = "pwm", [FRANK_AUDIO_HDMI] = "hdmi" };
 static const char *const speed_name[] = { "1/4x", "1/3x", "1/2x", "2/3x", "1x", "1.5x", "2x", "3x", "4x" };
 static const char *const usb_name[] = { [USB_FOR_KEYBOARD] = "host", [USB_FOR_COMPUTER] = "device" };
@@ -79,7 +80,7 @@ static bool nespad_free(void) {
 
 /* What needs no restart */
 static void settings_apply(void) {
-    screen_portrait = set.portrait;
+    screen_choice = set.screen;
     sound_set(set.sound, set.volume);
     ce_gapi_arrow = set.gapi_arrow;
     input_nes_mouse = set.nes_mouse;
@@ -102,7 +103,7 @@ static bool can_choose_video(void) {
 
 void ui_settings_load(void) {
     static FIL f;
-    char text[600], name[24], value[16];
+    char text[700], name[24], value[16];
     UINT n = 0;
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_READ) != FR_OK) return;
     f_read(&f, text, sizeof text - 1, &n);
@@ -113,11 +114,15 @@ void ui_settings_load(void) {
         uint32_t v = strtoul(value, NULL, 10);
         if (!strcmp(name, "video"))
             for (uint32_t i = 0; i < count_of(video_name); i++) if (!strcmp(value, video_name[i])) set.video = i;
-        if (!strcmp(name, "screen")) set.portrait = strcmp(value, screen_name[1]) == 0;
+        if (!strcmp(name, "screen") && !strcmp(value, screen_name[SCREEN_TALL])) set.screen = SCREEN_TALL;      /* before v1.70, whose other choice was no choice */
+        if (!strcmp(name, "picture"))
+            for (uint32_t i = 0; i < count_of(screen_name); i++) if (!strcmp(value, screen_name[i])) set.screen = i;
         if (!strcmp(name, "sound"))
             for (uint32_t i = 0; i < count_of(sound_name); i++) if (!strcmp(value, sound_name[i])) set.sound = i;
         if (!strcmp(name, "volume") && v <= SOUND_MAX) set.volume = v;
-        if (!strcmp(name, "gapi_arrow")) set.gapi_arrow = v != 0;
+        if (!strcmp(name, "gapi_arrow") && v) set.gapi_arrow = CE_ARROW_SHOWN;         /* the same */
+        if (!strcmp(name, "arrow"))
+            for (uint32_t i = 0; i < count_of(arrow_name); i++) if (!strcmp(value, arrow_name[i])) set.gapi_arrow = i;
         if (!strcmp(name, "nes_mouse")) set.nes_mouse = v != 0;
         if (!strcmp(name, "numpad_mouse")) set.numpad_mouse = v != 0;
         if (!strcmp(name, "mouse_sensitivity") && v < count_of(speed_name)) set.speed = v;
@@ -147,13 +152,13 @@ void ui_settings_load(void) {
 }
 static bool settings_save(void) {
     static FIL f;
-    char text[480];
+    char text[560];
     UINT done = 0;
-    int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\nscreen = %s\r\n"
-                     "sound = %s\r\nvolume = %lu\r\ngapi_arrow = %lu\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\nusb = %s\r\nsmooth_letters = %s\r\n"
+    int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\npicture = %s\r\n"
+                     "sound = %s\r\nvolume = %lu\r\narrow = %s\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\nusb = %s\r\nsmooth_letters = %s\r\n"
                      "network = %s\r\nnetwork_speed = %lu\r\ntime_zone = %ld\r\n", video_name[edited.video],
-                     (unsigned long)edited.cpu, (unsigned long)edited.psram, screen_name[edited.portrait],
-                     sound_name[edited.sound], (unsigned long)edited.volume, (unsigned long)edited.gapi_arrow, (unsigned long)edited.nes_mouse,
+                     (unsigned long)edited.cpu, (unsigned long)edited.psram, screen_name[edited.screen],
+                     sound_name[edited.sound], (unsigned long)edited.volume, arrow_name[edited.gapi_arrow], (unsigned long)edited.nes_mouse,
                      (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed, usb_name[edited.usb], smooth_name[edited.smooth],
                      network_name(edited.network), (unsigned long)net_speeds[edited.net_speed], (long)edited.zone);
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
@@ -191,7 +196,7 @@ static bool needs_restart(void) {
 }
 
 static void draw_settings(void) {
-    char value[S_ROWS][24];
+    char value[S_ROWS][28];
     static const char *const label[S_ROWS] = { "Monitor:", "RP2350 clock:", "PSRAM clock, at most:", "Programs' screen:",
                                                 "Sound:", "Volume:", "Arrow over GAPI games:", "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:", "USB port:", "Smooth letters:", "Network:", "Network speed:", "Time zone:" };
     static const char *const video[] = { "Auto", "HDMI", "VGA" };
@@ -200,10 +205,10 @@ static void draw_settings(void) {
     else snprintf(value[S_VIDEO], sizeof value[0], "%s", frank_video_output() == FRANK_VIDEO_OUTPUT_VGA ? "VGA" : "HDMI");
     snprintf(value[S_CPU], sizeof value[0], "< %lu MHz >", (unsigned long)edited.cpu);
     snprintf(value[S_PSRAM], sizeof value[0], "< %lu MHz >", (unsigned long)edited.psram);
-    snprintf(value[S_SCREEN], sizeof value[0], "< %s >", screen_name[edited.portrait]);
+    snprintf(value[S_SCREEN], sizeof value[0], "< %s >", (const char *[]){ "Auto", "320x240", "240x320", "240x320, turned left", "240x320, turned right" }[edited.screen]);
     snprintf(value[S_SOUND], sizeof value[0], "< %s >", sound[edited.sound]);
     snprintf(value[S_VOLUME], sizeof value[0], "< %lu >", (unsigned long)edited.volume);
-    snprintf(value[S_ARROW], sizeof value[0], "< %s >", edited.gapi_arrow ? "Shown" : "Hidden");
+    snprintf(value[S_ARROW], sizeof value[0], "< %s >", edited.gapi_arrow == CE_ARROW_AUTO ? "Auto" : edited.gapi_arrow == CE_ARROW_SHOWN ? "Shown" : "Hidden");
     snprintf(value[S_NES_MOUSE], sizeof value[0], "< %s >", edited.nes_mouse ? "Enabled" : "Disabled");
     snprintf(value[S_NUMPAD_MOUSE], sizeof value[0], "< %s >", edited.numpad_mouse ? "Enabled" : "Disabled");
     snprintf(value[S_SPEED], sizeof value[0], "< %s >", speed_name[edited.speed]);
@@ -314,6 +319,10 @@ static void draw_files(void) {
     }
     window_line(FILE_ROWS + 3, ST_TITLE, "  \x18\x19: file  Enter: run or open  Backspace: up  Esc: back");
 }
+static bool can_run(const char *name) {         /* a program, a shortcut to one, or what installs one */
+    const size_t n = strlen(name);
+    return n > 4 && (!strcasecmp(name + n - 4, ".exe") || !strcasecmp(name + n - 4, ".lnk") || !strcasecmp(name + n - 4, ".cab"));
+}
 static void read_folder(void) {
     FFDIR d;
     FILINFO fi;
@@ -328,7 +337,7 @@ static void read_folder(void) {
         while (n_entries < MAX_ENTRIES && f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
             size_t n = strlen(fi.fname);
             bool dir = fi.fattrib & AM_DIR;
-            if (n >= sizeof entries->name || fi.fattrib & AM_HID || (!dir && (n < 4 || strcasecmp(fi.fname + n - 4, ".exe")))) continue;
+            if (n >= sizeof entries->name || fi.fattrib & AM_HID || (!dir && !can_run(fi.fname))) continue;
             strcpy(entries[n_entries].name, fi.fname);
             entries[n_entries++].folder = dir;
         }
@@ -437,10 +446,10 @@ bool ui_key(const frank_key_t *k) {
             bool up = k->key == 0x4f;
             if (picked == S_VIDEO && can_choose_video()) edited.video = (edited.video + (up ? 1 : 2)) % 3;
             if (picked == S_CPU) turn(&edited.cpu, cpu_choice, count_of(cpu_choice), up);
-            if (picked == S_SCREEN) edited.portrait ^= 1;
+            if (picked == S_SCREEN) edited.screen = (edited.screen + (up ? 1 : count_of(screen_name) - 1)) % count_of(screen_name);
             if (picked == S_SOUND) turn_sound(up);
             if (picked == S_VOLUME && (up ? edited.volume < SOUND_MAX : edited.volume)) edited.volume += up ? 1 : -1;
-            if (picked == S_ARROW) edited.gapi_arrow ^= 1;
+            if (picked == S_ARROW) edited.gapi_arrow = (edited.gapi_arrow + (up ? 1 : 2)) % 3;
             if (picked == S_NES_MOUSE) edited.nes_mouse ^= 1;
             if (picked == S_NUMPAD_MOUSE) edited.numpad_mouse ^= 1;
             if (picked == S_SPEED && (up ? edited.speed < count_of(speed_name) - 1 : edited.speed)) edited.speed += up ? 1 : -1;

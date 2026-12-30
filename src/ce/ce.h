@@ -41,7 +41,10 @@ void ce_missing_forget(uint32_t of);            /* the module that was at this a
 uint32_t ce_kernel_call(uint32_t guest);
 uint32_t ce_gx_proc(const char *name);          /* gx.c: gx.dll's; 0: it has none */
 extern uint32_t ce_font_smooth;                 /* fonts.c: smooth letters: 0 the font's own idea, 1 all, 2 none */
-extern bool ce_gapi_arrow;                      /* message.c: the arrow also over a program that draws through GAPI */
+extern bool ce_stylus;                          /* module.c: the program needs gx.dll to start: a game for a Pocket PC, its 240x320 and its stylus.
+                                                 * What only looks whether there is one comes from elsewhere, with a pointer of its own (PocketSCUMM) */
+enum { CE_ARROW_AUTO, CE_ARROW_SHOWN, CE_ARROW_HIDDEN };
+extern uint32_t ce_gapi_arrow;                  /* message.c: the arrow over a program that draws through GAPI; AUTO: if ce_stylus */
 /* LoadLibrary and GetProcAddress for the DLLs that are native code; 0: there is none */
 uint32_t ce_native_dll(const WCHAR *name);
 uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name);
@@ -154,6 +157,14 @@ enum { CE_ARGS = 260 };
 typedef struct { WCHAR path[CE_ARGS], args[CE_ARGS]; } ce_start_t;
 const WCHAR *ce_starts(const WCHAR *path, const WCHAR *args);   /* this one; its arguments, which stay */
 const ce_start_t *ce_next(void);                /* after its end: the next one, NULL: none */
+
+/* cab.c: installs a program from its CAB, while no other runs and all memory is free; it says what it does */
+bool ce_install(const WCHAR *name);
+bool ce_is_cab(const WCHAR *name);
+void ce_nobody_init(void);                      /* coredll.c: files and the registry with no program */
+
+/* A shortcut as what it is for; false: there is nothing at its end */
+bool ce_shortcut(const WCHAR *name, ce_start_t *to);
 
 void ce_files_init(const char *folder);         /* the program's \, with a / at the end: "/PXA/" */
 void ce_name_of(WCHAR *to, uint32_t cap, const char *path);     /* what the program calls FatFs's `path` */

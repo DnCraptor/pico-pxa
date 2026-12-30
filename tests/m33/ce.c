@@ -134,10 +134,12 @@ uint32_t plat_tick_clocks(void) { return MS; }
 
 /* ---- the screen, the keyboard, the mouse ---- */
 
-#ifndef SCREEN_W
-#define SCREEN_W 320
-#define SCREEN_H 240
+#ifdef TALL                                     /* else as with the setting AUTO: src/screen.h */
+#define SCREEN_W 240
+#else
+#define SCREEN_W (ce_stylus ? 240 : 320)
 #endif
+#define SCREEN_H (560 - SCREEN_W)
 static uint32_t scratch[PLAT_SCRATCH / 4];
 static bool screen;
 static uint32_t cursor[3];
@@ -464,6 +466,7 @@ int main(void) {
         sayf("\n[next] %s %s\n", what, with);
         if (!back && !there) { say("it is not there\n"); continue; }
         heap_init();
+        if (there && ce_is_cab(s->path)) { f_close(&file); sayf("installed: %u\n", ce_install(s->path)); continue; }
         xlat_set_low(0, 0, 0);
         xlat_clear_const();
         xlat_flush();

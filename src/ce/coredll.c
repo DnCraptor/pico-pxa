@@ -25,6 +25,10 @@ enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122 };
 u32 ce_wide_length(const WCHAR *s) { u32 n = 0; while (s[n]) n++; return n; }
 #define wlen ce_wide_length
 
+void ce_nobody_init(void) {
+    ce_threads_init(&kdata.sys[2]);
+    ce_registry_init();
+}
 ce_error_t ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdline) {
     command_line = ce_starts(path, cmdline);
     tls_used = 0xf;                             /* the first four are the system's */
