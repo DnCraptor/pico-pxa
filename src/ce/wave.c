@@ -265,4 +265,18 @@ u32 ce_waveOutSetPitch(void) { return MMSYSERR_NOTSUPPORTED; }
 u32 ce_waveOutGetPlaybackRate(void) { return MMSYSERR_NOTSUPPORTED; }
 u32 ce_waveOutSetPlaybackRate(void) { return MMSYSERR_NOTSUPPORTED; }
 
+/* There is no microphone. FMOD closes and unprepares what it has never opened */
+u32 ce_waveInGetNumDevs(void) { return 0; }
+u32 ce_waveInOpen(void) { return MMSYSERR_BADDEVICEID; }
+u32 ce_waveInClose(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInPrepareHeader(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInUnprepareHeader(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInAddBuffer(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInStart(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInStop(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInReset(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInGetPosition(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInGetID(void) { return MMSYSERR_INVALHANDLE; }
+u32 ce_waveInMessage(void) { return MMSYSERR_NOTSUPPORTED; }
+
 void waves_end(void) { waves = NULL; ce_wave_waits = false; volume = ~0u; }     /* the memory goes with the program's */
