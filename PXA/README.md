@@ -1,7 +1,7 @@
 # PXA: a folder for the SD card
 
 Copy the whole folder to the root of the card: `run` and the menu of Win+F12 look for programs in
-`\PXA`, and the settings (`config.ini`) are kept there.
+`\PXA`, and the settings (`config.ini`) are kept there. TrueType fonts for programs (`.ttf`, `.ttc`) go into `\PXA\Windows\Fonts`.
 
 | Program | What it is | Expected |
 |---|---|---|
@@ -17,6 +17,7 @@ Copy the whole folder to the root of the card: `run` and the menu of Win+F12 loo
 | `seh.exe` | `tests/ce/seh.c`, `seh.S`: exceptions that a program catches: wrong addresses, no code, division by zero, `RaiseException`, filters, `__finally`, through `qsort`, in four threads. With an argument it ends by one that nobody catches: `raise`, `throw`, `terminate`, `filter` | every line `ok`, `0 wrong`, `exit code 0`; `raise` 4660, `throw` -529697949 and `C++ .?AVthing@@`, `terminate` 3, `filter` -1073741819 |
 | `files.exe` | `tests/ce/files.c`: files, folders, dates and attributes, C's streams, the registry, the calendar. Works in `\PXA\test files` and deletes it | every line `ok`, `0 wrong`, `exit code 0`; `this was run N` counts up with each run, from the registry |
 | `map.exe` | `tests/ce/map.c`: files as memory (`CreateFileMapping`, `MapViewOfFile`), memory with a name, 32 MB of addresses for a program that takes only some of them. Works in `\PXA\test map`; `left.dat` stays there. With `fault` it goes wrong at the end | every line `ok`, `0 wrong`, `exit code 0`, among them up to three lines `no memory for`; `this was run N` counts up with each run, also after `fault` (`exit code -1073741819`), from what the last one has left in memory |
+| `font.exe` | `tests/ce/font.c`: TrueType fonts: widths, bold, italic, turned and smooth letters, a font out of a file (it writes one to `\PXA` and deletes it). It checks itself, then a page of letters stays: `Esc` or a click ends it. `font.exe quick` does not stay | every line `ok`, `0 wrong`, `exit code 0` |
 | `window.exe` | `tests/ce/window.c`: windows, messages, drawing. It checks itself, then a window stays: the left button draws, the right one clears, keys show what they give, `Esc` or the cross ends it. `window.exe quick` does not stay | every line `ok`, `0 wrong`, `exit code 0` |
 | `dialog.exe` | `tests/ce/dialog.c`: dialogs, menus, the standard controls, the clipboard. It checks itself, then a dialog with all the controls stays: Tab, arrows, `Alt` with a letter, the mouse; `Menu` and the right button open a menu, `Message` a message box; OK, Cancel, `Esc` or the cross end it. `dialog.exe quick` does not stay, `dialog.exe show` does not check | every line `ok`, `0 wrong`, `exit code 0` |
 | `common.exe` | `tests/ce/common.c`: the common controls, command bars, property sheets, the dialogs that ask for a file, a Pocket PC's shell. It checks itself, then a window stays as on a Pocket PC: four tabs with a list, a tree, a calendar and the rest, a bar of menus below; `Esc` or the cross ends it. `common.exe quick` does not stay, `common.exe ppc` does not check, `common.exe show` is the same window with a command bar above | every line `ok`, `0 wrong`, `exit code 0` |

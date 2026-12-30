@@ -136,7 +136,7 @@ static void others(void) {
     EnumFontFamiliesW(screen, 0, one_font, 0);
     EnumFontFamiliesW(screen, L"Tahoma", one_font, 1);
     ReleaseDC(0, screen);
-    line(L"the fonts", faces == 2 && sizes >= 2);
+    line(L"the fonts", faces >= 4 && sizes >= 2);
     line(L"a shortcut", SHCreateShortcut(LINK, FILE_) && !SHCreateShortcut(LINK, SELF) && SHGetShortcutTarget(LINK, s, 40) && same(s, FILE_) && !SHGetShortcutTarget(LINK, s, 5) && !SHGetShortcutTarget(FILE_, s, 40));
 }
 

@@ -4,7 +4,7 @@ Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulatin
 the program's own code, ARM and Thumb of ARMv5TE, is translated to Thumb-2 as it runs, and the API it calls is
 native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
 (commctrl), command bars, a Pocket PC's shell (AYGSHELL), the icons and kinds of files, programs that start others,
-drawing, GAPI, sound, a program's own DLLs, exceptions that a program catches (`__try`, C++), and files mapped into memory; no network yet.
+drawing, TrueType fonts, GAPI, sound, a program's own DLLs, exceptions that a program catches (`__try`, C++), and files mapped into memory; no network yet.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
@@ -40,9 +40,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.40.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.40 to v1.41 for a small
-one, to v1.50 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.50.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.50 to v1.51 for a small
+one, to v1.60 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -56,7 +56,7 @@ The keys, as in murm386; they work while a program runs too, and it stands still
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back; the port is the computer's for that time |
-| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice, the USB port (`\PXA\config.ini`) |
+| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice, the USB port, smooth letters (`\PXA\config.ini`) |
 | Win+F12 | devices: the card, the USB disk, a program to run (or the end of the one that runs), a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 
@@ -85,4 +85,6 @@ While a computer is at the port, the same console is there too (CDC), where a co
 MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`, and with
 `commctrl_ord.h` and `aygshell_ord.h` numbers from RetDec, see `LICENSES/retdec.txt`; the font 8x16, the
 regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`; the small font (`src/ce/font_small.c`)
-is made from DejaVu Sans, see `LICENSES/dejavu.txt`.
+is made from DejaVu Sans, see `LICENSES/dejavu.txt`. The TrueType engine (`src/ce/truetype.c`, `ttinterp.c`) is from murm386 too. The fonts in
+`src/ce/fonts` are Arimo, Cousine and Tinos with fewer characters, not under the MIT License but under the SIL Open Font
+License 1.1, see `LICENSES/OFL-1.1.txt`.

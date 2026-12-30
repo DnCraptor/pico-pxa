@@ -12,6 +12,7 @@
 #define CE_GWE_H
 
 #include "ce.h"
+#include "truetype.h"
 
 typedef struct { int32_t l, t, r, b; } rect_t;  /* a RECT */
 typedef struct { int32_t x, y; } point_t;       /* a POINT */
@@ -64,7 +65,7 @@ typedef struct { uint32_t h, users; surface_t s; void *memory; } bitmap_t;      
 typedef struct { uint32_t h, style, rgb; bitmap_t *pattern; } brush_t;          /* style: 0 solid, 1 none, 3 pattern */
 typedef struct { uint32_t h, style, width, rgb; } pen_t;                        /* style: 0 solid, 1 dash, 5 none */
 typedef struct { int32_t height, width, escapement, orientation, weight; uint8_t italic, underline, strikeout, charset, out, clip, quality, pitch; WCHAR face[32]; } logfont_t;
-typedef struct { uint32_t h; logfont_t f; } font_t;
+typedef struct { uint32_t h; logfont_t f; uint32_t slot, stamp; } font_t;   /* the last two: fonts.c's */
 typedef struct { uint32_t h, n, rgb[256]; } palette_t;
 typedef struct { uint32_t h; region_t g; } hrgn_t;
 
@@ -76,6 +77,7 @@ typedef struct dc {
     bool whole;                                 /* the window with its frame */
     uint32_t seen;                              /* the layout of the windows that `clip` was made for */
     int32_t ox, oy;                             /* where the program's (0, 0) is on the surface */
+    int32_t extra;                              /* SetTextCharacterExtra() */
     region_t visible, user, clip;               /* on the surface; user: SelectClipRgn's; clip: both */
     bool clipped, painting;                     /* user counts; visible is BeginPaint()'s and stays */
     bitmap_t *bitmap;
@@ -104,6 +106,8 @@ void gdi_fill_brush(dc_t *d, const rect_t *r, const brush_t *b, uint32_t rop);
 void gdi_copy(dc_t *d, int32_t x, int32_t y, int32_t w, int32_t h, const surface_t *from, int32_t sx, int32_t sy);
 /* One-bit glyphs: rows of `pitch` bytes, bit 0 on the left */
 void gdi_glyph(dc_t *d, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *bits, uint32_t pitch, uint32_t rgb);
+/* Smooth ones: 4 bits a dot, the low ones on the left, 15: all of it */
+void gdi_glyph_smooth(dc_t *d, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *bits, uint32_t pitch, uint32_t rgb);
 brush_t *gdi_brush(uint32_t h);                 /* also COLOR_xxx + 1, and GetSysColorBrush's */
 uint32_t gdi_system_color(uint32_t index);      /* 0xRRGGBB */
 uint32_t gdi_bitmap_from_dib(const void *dib, uint32_t bytes);  /* a resource's; 0: no */
@@ -116,9 +120,47 @@ void gdi_end(void);
 extern const uint8_t ce_font_8x16[4096];        /* code page 866 */
 extern const uint16_t ce_font_small[256][13];   /* also, each ce_font_small_width wide */
 extern const uint8_t ce_font_small_width[256];
+typedef struct { uint16_t c, width, rows[13]; } ce_small_t;                      /* other characters, in order */
+extern const ce_small_t ce_font_small_more[];
+extern const uint32_t ce_font_small_more_n;
 void gdi_text(dc_t *d, int32_t x, int32_t y, const WCHAR *s, uint32_t n, uint32_t rgb);     /* no background */
 int32_t gdi_text_width(dc_t *d, const WCHAR *s, uint32_t n);
 int32_t gdi_text_height(dc_t *d);
+
+/* ---- fonts.c ---- */
+
+static inline int32_t gdi_round(float v) { return v < 0 ? -(int32_t)(0.5f - v) : (int32_t)(v + 0.5f); }
+
+typedef struct face face_t;
+enum { FONT_SMALL = 1, FONT_LARGE };            /* the bitmaps: 13 lines, 16 lines all 8 wide */
+typedef struct { face_t *face; int16_t ppem, width, angle; bool bold, lean; uint8_t bits; } font_key_t;     /* bold, lean: made so here */
+/* A font at a size. `face` may be a file's, which fonts.c closes and opens as it needs to: this is
+ * good until the next font_real() or font_find() */
+typedef struct {
+    font_key_t k;
+    face_t *face;                               /* NULL: only bitmaps, no memory for more */
+    uint32_t stamp, used, link, link_stamp, n;
+    int32_t height, ascent, internal, external, average, most, bold, line, below;       /* line, below: of the underline */
+    bool stretched, no_hint, no_widths;         /* stretched: or turned; without hints */
+    float along, across, wide, m[4];            /* the cosine and the sine of lfEscapement; dots per unit across */
+    tthint *hint;
+    uint8_t *widths;
+} font_real_t;
+typedef struct { uint32_t key; uint16_t glyph, next; int16_t x, top; uint16_t w, h, pitch; uint8_t bits[]; } font_glyph_t;     /* from the origin, on the baseline; up is > 0 */
+typedef struct { const WCHAR *family, *full, *style; int32_t weight; bool italic, fixed, symbol; uint8_t klass; } font_about_t;
+
+void fonts_init(void);
+font_real_t *font_real(font_t *f);              /* never NULL */
+font_real_t *font_find(font_real_t *r, uint32_t c, uint32_t *glyph);    /* a character: perhaps in another font */
+font_real_t *font_outlines(font_real_t *r);     /* itself, or what is behind the bitmaps; NULL */
+int32_t font_metrics(const font_real_t *r, ttmetrics *m);       /* the units in an em */
+int32_t font_advance(font_real_t *r, uint32_t glyph);
+bool font_is_smooth(const font_real_t *r, const logfont_t *l);
+const font_glyph_t *font_glyph(font_real_t *r, uint32_t glyph, bool smooth);    /* until the next one; NULL */
+const WCHAR *font_family(const font_real_t *r);
+const face_t *font_next(const face_t *f);       /* all there are; NULL: from the first */
+void font_about(const face_t *f, font_about_t *a);
+int32_t font_data(font_real_t *r, uint32_t tag, uint32_t from, void *to, uint32_t n);
 
 void resources_end(void);
 /* An icon out of a file that is a program or a DLL: the index-th one, < 0: the one with that number; want: how large.

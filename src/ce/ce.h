@@ -40,6 +40,7 @@ void ce_missing_forget(uint32_t of);            /* the module that was at this a
 /* The same for a system call made directly: xlat_kernel_hook */
 uint32_t ce_kernel_call(uint32_t guest);
 uint32_t ce_gx_proc(const char *name);          /* gx.c: gx.dll's; 0: it has none */
+extern uint32_t ce_font_smooth;                 /* fonts.c: smooth letters: 0 the font's own idea, 1 all, 2 none */
 extern bool ce_gapi_arrow;                      /* message.c: the arrow also over a program that draws through GAPI */
 /* LoadLibrary and GetProcAddress for the DLLs that are native code; 0: there is none */
 uint32_t ce_native_dll(const WCHAR *name);

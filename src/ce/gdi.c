@@ -328,6 +328,39 @@ void gdi_glyph(dc_t *d, int32_t x, int32_t y, u32 w, u32 h, const uint8_t *bits,
     }
 }
 
+void gdi_glyph_smooth(dc_t *d, int32_t x, int32_t y, u32 w, u32 h, const uint8_t *bits, u32 pitch, u32 rgb) {
+    static const uint8_t share[16] = { 0, 2, 4, 6, 9, 11, 13, 15, 17, 19, 21, 23, 26, 28, 30, 32 };    /* of 32 */
+    enum { APART = 0x07e0f81f };                /* a 565 colour with room between its parts */
+    rect_t all = placed(d, x, y, (int32_t)w, (int32_t)h);
+    const bool fast = d->s->bpp == 16 && !d->s->x555;
+    u32 v = from_rgb(d->s, rgb), ink = (v | v << 16) & APART;
+    for (u32 i = 0; i < d->clip.n; i++) {
+        rect_t r;
+        if (!rect_and(&r, &all, &d->clip.r[i])) continue;
+        for (int32_t py = r.t; py < r.b; py++) {
+            const uint8_t *g = bits + (u32)(py - all.t) * pitch;
+            uint16_t *to = (uint16_t *)line(d->s, py);
+            for (int32_t px = r.l; px < r.r; px++) {
+                u32 k = (u32)(px - all.l), a = share[g[k >> 1] >> (k & 1) * 4 & 15];
+                if (!a) continue;
+                if (fast) {
+                    if (a == 32) { to[px] = (uint16_t)v; continue; }
+                    u32 was = (to[px] | (u32)to[px] << 16) & APART;
+                    was = (was + (((ink - was) * a) >> 5)) & APART;
+                    to[px] = (uint16_t)(was | was >> 16);
+                } else {
+                    u32 p, c = 0;
+                    fetch(d->s, px, py, 1, &p);
+                    p = to_rgb(d->s, p);
+                    for (u32 shift = 0; shift < 24; shift += 8) c |= ((p >> shift & 255) * (32 - a) + (rgb >> shift & 255) * a) / 32 << shift;
+                    p = from_rgb(d->s, c);
+                    store(d->s, px, py, 1, &p);
+                }
+            }
+        }
+    }
+}
+
 /* What is on the screen goes along with a window: g is where it comes to. One rectangle after the
  * other, first one that covers nothing which has still to move: with rectangles there always is one. */
 void gdi_screen_move(const region_t *g, int32_t dx, int32_t dy) {
@@ -601,6 +634,7 @@ u32 ce_CreateFontIndirectW(u32 log) {
     font_t *f = made(OBJ_FONT, new_object(sizeof *f));
     if (!f) return 0;
     if (log) f->f = *G(logfont_t, log);
+    f->f.face[31] = 0;
     return f->h;
 }
 
@@ -850,7 +884,7 @@ u32 ce_RestoreDC(u32 hdc, int32_t which) {
         d->clipped = s->clipped;
         d->brush = s->brush; d->pen = s->pen; d->font = s->font; d->palette = s->palette;
         d->text = s->text; d->back = s->back; d->back_mode = s->back_mode; d->align = s->align; d->rop2 = s->rop2;
-        d->at = s->at; d->brush_origin = s->brush_origin; d->viewport = s->viewport;
+        d->extra = s->extra; d->at = s->at; d->brush_origin = s->brush_origin; d->viewport = s->viewport;
         d->saved = s->saved;
         plat_free(s);
     }
@@ -1252,6 +1286,7 @@ u32 ce_RectVisible(u32 hdc, u32 r) {
 
 void gdi_init(void) {
     plat_screen_t p;
+    fonts_init();
     memset(handles, 0, sizeof handles);
     if (!plat_screen(&p)) return;
     scratch = p.scratch;

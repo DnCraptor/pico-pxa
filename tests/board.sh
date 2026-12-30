@@ -24,7 +24,7 @@ one() {
 }
 AV=-1073741819; ILLEGAL=-1073741795; CXX=-529697949      # an access violation, an illegal instruction, C++'s
 {
-    echo "ce-fixed 7"; echo "ce-moved 7"; echo "copy 0"; echo "files 0"; echo "threads 0"; echo "code 0"; echo "shell 0 - by_its_name_alone:_ok"; echo "wave 0"; echo "window 0 q"; echo "dialog 0 q"; echo "common 0 q write_over:_ok"
+    echo "ce-fixed 7"; echo "ce-moved 7"; echo "copy 0"; echo "files 0"; echo "threads 0"; echo "code 0"; echo "shell 0 - by_its_name_alone:_ok"; echo "wave 0"; echo "window 0 q"; echo "font 0 q"; echo "dialog 0 q"; echo "common 0 q write_over:_ok"
     echo "bench 0"; echo "bench-moved 0"; echo "bench-thumb 0"; echo "dll/dll-thumb 0 n at_the_end:_g0+_d0+_a0+_b0+"
     echo "dll/dll 0 n at_the_end:_g0+_d0+_a0+_b0+"; echo "dll/dll 42 quit at_the_end:_g0+_d0+_a0+_b0+"; echo "dll/dll $AV fault that_is_alpha.dll"
     echo "fault 0 0"; echo "fault $AV 1 address_70001234"; echo "fault $AV 2 address_00000000"; echo "fault $AV 3 stack_is_full"

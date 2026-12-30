@@ -44,8 +44,8 @@ static void restart(bool bootsel) {
 
 #define CONFIG "config.ini"
 enum { VIDEO_AUTO, VIDEO_HDMI, VIDEO_VGA };
-typedef struct { uint32_t video, cpu, psram, portrait, sound, volume, gapi_arrow, nes_mouse, numpad_mouse, speed, usb; } settings_t;    /* the clocks in MHz */
-static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, FRANK_AUDIO_AUTO, SOUND_MAX, 0, 0, 0, 4, USB_FOR_KEYBOARD }, edited;
+typedef struct { uint32_t video, cpu, psram, portrait, sound, volume, gapi_arrow, nes_mouse, numpad_mouse, speed, usb, smooth; } settings_t;    /* the clocks in MHz */
+static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, FRANK_AUDIO_AUTO, SOUND_MAX, 0, 0, 0, 4, USB_FOR_KEYBOARD, 0 }, edited;
 
 /* The clocks: this image's own, which its board is tuned for, and lower ones, always safe */
 static const uint16_t cpu_choice[] = { FRANK_CPU_MHZ, 504, 378, 252 };
@@ -55,6 +55,8 @@ static const char *const sound_name[] = { [FRANK_AUDIO_AUTO] = "auto", [FRANK_AU
 static const char *const speed_name[] = { "1/4x", "1/3x", "1/2x", "2/3x", "1x", "1.5x", "2x", "3x", "4x" };
 static const char *const usb_name[] = { [USB_FOR_KEYBOARD] = "host", [USB_FOR_COMPUTER] = "device" };
 
+static const char *const smooth_name[] = { "large", "all", "none" };           /* ce_font_smooth */
+
 /* What needs no restart */
 static void settings_apply(void) {
     screen_portrait = set.portrait;
@@ -63,6 +65,7 @@ static void settings_apply(void) {
     input_nes_mouse = set.nes_mouse;
     input_numpad_mouse = set.numpad_mouse;
     input_mouse_speed = set.speed;
+    ce_font_smooth = set.smooth;
     usb_be(set.usb, true);
 }
 
@@ -76,7 +79,7 @@ static bool can_choose_video(void) {
 
 void ui_settings_load(void) {
     static FIL f;
-    char text[320], name[24], value[16];
+    char text[400], name[24], value[16];
     UINT n = 0;
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_READ) != FR_OK) return;
     f_read(&f, text, sizeof text - 1, &n);
@@ -97,6 +100,8 @@ void ui_settings_load(void) {
         if (!strcmp(name, "mouse_sensitivity") && v < count_of(speed_name)) set.speed = v;
         if (!strcmp(name, "usb"))
             for (uint32_t i = 0; i < count_of(usb_name); i++) if (!strcmp(value, usb_name[i])) set.usb = i;
+        if (!strcmp(name, "smooth_letters"))
+            for (uint32_t i = 0; i < count_of(smooth_name); i++) if (!strcmp(value, smooth_name[i])) set.smooth = i;
         if (!strcmp(name, "cpu_mhz"))
             for (uint32_t i = 0; i < count_of(cpu_choice); i++) if (v == cpu_choice[i] && v <= FRANK_CPU_MHZ) set.cpu = v;
         if (!strcmp(name, "psram_mhz"))
@@ -114,13 +119,13 @@ void ui_settings_load(void) {
 }
 static bool settings_save(void) {
     static FIL f;
-    char text[256];
+    char text[320];
     UINT done = 0;
     int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\nscreen = %s\r\n"
-                     "sound = %s\r\nvolume = %lu\r\ngapi_arrow = %lu\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\nusb = %s\r\n", video_name[edited.video],
+                     "sound = %s\r\nvolume = %lu\r\ngapi_arrow = %lu\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\nusb = %s\r\nsmooth_letters = %s\r\n", video_name[edited.video],
                      (unsigned long)edited.cpu, (unsigned long)edited.psram, screen_name[edited.portrait],
                      sound_name[edited.sound], (unsigned long)edited.volume, (unsigned long)edited.gapi_arrow, (unsigned long)edited.nes_mouse,
-                     (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed, usb_name[edited.usb]);
+                     (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed, usb_name[edited.usb], smooth_name[edited.smooth]);
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
     bool ok = f_write(&f, text, n, &done) == FR_OK && done == (UINT)n;
     return f_close(&f) == FR_OK && ok;
@@ -141,7 +146,7 @@ static void turn_sound(bool up) {
     do edited.sound = (edited.sound + (up ? 1 : n - 1)) % n; while (!frank_audio_available(edited.sound));
 }
 
-enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_SOUND, S_VOLUME, S_ARROW, S_NES_MOUSE, S_NUMPAD_MOUSE, S_SPEED, S_USB, S_ROWS, S_INFO = S_ROWS + 3, S_WARNING = S_INFO + 5 };
+enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_SOUND, S_VOLUME, S_ARROW, S_NES_MOUSE, S_NUMPAD_MOUSE, S_SPEED, S_USB, S_SMOOTH, S_ROWS, S_INFO = S_ROWS + 3, S_WARNING = S_INFO + 5 };
 static bool settings_changed(void) { return memcmp(&set, &edited, sizeof set); }
 /* The rest settings_apply() does */
 static bool needs_restart(void) { return set.video != edited.video || set.cpu != edited.cpu || set.psram != edited.psram; }
@@ -149,7 +154,7 @@ static bool needs_restart(void) { return set.video != edited.video || set.cpu !=
 static void draw_settings(void) {
     char value[S_ROWS][24];
     static const char *const label[S_ROWS] = { "Monitor:", "RP2350 clock:", "PSRAM clock, at most:", "Programs' screen:",
-                                                "Sound:", "Volume:", "Arrow over GAPI games:", "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:", "USB port:" };
+                                                "Sound:", "Volume:", "Arrow over GAPI games:", "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:", "USB port:", "Smooth letters:" };
     static const char *const video[] = { "Auto", "HDMI", "VGA" };
     static const char *const sound[] = { [FRANK_AUDIO_AUTO] = "Auto", [FRANK_AUDIO_I2S] = "I2S", [FRANK_AUDIO_PWM] = "PWM", [FRANK_AUDIO_HDMI] = "HDMI" };
     if (can_choose_video()) snprintf(value[S_VIDEO], sizeof value[0], "< %s >", video[edited.video]);
@@ -165,6 +170,7 @@ static void draw_settings(void) {
     snprintf(value[S_SPEED], sizeof value[0], "< %s >", speed_name[edited.speed]);
     snprintf(value[S_USB], sizeof value[0], usb_can_change() ? "< %s >" : "%s",
              (usb_can_change() ? edited.usb : usb_role()) == USB_FOR_COMPUTER ? "Computer" : "Keyboard, stick");
+    snprintf(value[S_SMOOTH], sizeof value[0], "< %s >", edited.smooth == 0 ? "Large" : edited.smooth == 1 ? "All" : "None");
     for (uint32_t i = 0; i < S_ROWS; i++) window_line(2 + i, i == picked ? ST_PICKED : ST_NORMAL, "  %-30s%s", label[i], value[i]);
 
     uint32_t hz = clock_get_hz(clk_sys), div = (qmi_hw->m[1].timing & QMI_M1_TIMING_CLKDIV_BITS) >> QMI_M1_TIMING_CLKDIV_LSB;
@@ -396,6 +402,7 @@ bool ui_key(const frank_key_t *k) {
             if (picked == S_NUMPAD_MOUSE) edited.numpad_mouse ^= 1;
             if (picked == S_SPEED && (up ? edited.speed < count_of(speed_name) - 1 : edited.speed)) edited.speed += up ? 1 : -1;
             if (picked == S_USB && usb_can_change()) edited.usb ^= 1;
+            if (picked == S_SMOOTH) edited.smooth = (edited.smooth + (up ? 1 : 2)) % 3;
             if (picked == S_PSRAM) turn(&edited.psram, psram_choice, count_of(psram_choice), up);
         }
         draw_settings();

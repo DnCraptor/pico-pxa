@@ -19,7 +19,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c; exe font ce/font.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c; exe shell --rc ce/shell.rc ce/shell.c
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
@@ -37,7 +37,7 @@ I="-I../src/xlat -I../src/ce -Im33 -DARENA_KB=${ARENA_KB:-160} ${DEFS:-}"
 build_elf() { $M $I -T m33/link.ld m33/elf.c $X -o "$B/xlat.elf" -lc -lgcc; }
 FAT=../frank-sdk/drivers/storage/fatfs                  # git submodule update --init
 build_fat() { $M -w -DFF_USE_CHMOD=1 -c $FAT/ff.c -o "$B/ff.o"; $M -w -c $FAT/ffunicode.c -o "$B/ffunicode.o"; }
-build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
+build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 '-DCE_FONTS="../src/ce/fonts/"' -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
 
 m33() { # harness program [arguments, "" for none]
     qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0,sleep=off \
@@ -167,6 +167,10 @@ one_map() { # name harness [--reloc] [--thumb]: a view that is left open is in t
     if [ "$(grep '^exit code\|wrong;' "$B/$1.out" | tr -d '\r' | paste -sd,)" = '0 wrong; this was run 1,exit code 0,0 wrong; this was run 2,exit code 3221225477,0 wrong; this was run 3,exit code 0' ]
     then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | tail -1)"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
+one_font() { # name harness [--reloc] [--thumb]: with a card, for the font that it writes
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/font.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = 34 ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
 one_fault() { # name [--thumb]: the program ends, its file is closed, and the next one runs
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:2}" ce/fault.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" || return 1
     for i in 1 2 3 4 5 6 7 8 0; do timeout 60 bash -c "m33 ce '$B/$1.exe' $i" || true; done > "$B/$1.out" 2>&1
@@ -178,11 +182,12 @@ one_seh() { # name harness [--reloc] [--thumb]: it catches its exceptions, then 
     if [ "$(grep '^exit code\|wrong$\|WRONG\|^\[ce\] exc\|own end' "$B/$1.out" | tr -d '\r' | sed 's/, test.exe + [0-9a-f]*$//' | paste -sd,)" = '0 wrong,exit code 0,[ce] exception 1234,exit code 4660,[ce] exception e06d7363, C++ .?AVthing@@,exit code 3765269347,the program'"'"'s own end,exit code 3,exit code 3221225477' ]
     then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | head -1)"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_map one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_map one_font one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_map map ce; echo one_map map-hard hard --reloc; echo one_map map-thumb hard --thumb
+  echo one_font font ce; echo one_font font-hard hard --reloc; echo one_font font-thumb hard --thumb
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
   echo one_dialog dialog ce; echo one_dialog dialog-hard hard; echo one_dialog dialog-hard-moved hard --reloc
   echo one_common common ce; echo one_common common-hard hard; echo one_common common-hard-moved hard --reloc
