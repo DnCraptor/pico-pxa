@@ -182,6 +182,7 @@ static void files(void) {
     unsigned long long left[3] = { 0 };
     check("free space", GetDiskFreeSpaceExW(L"\\", &left[0], &left[1], &left[2]) && left[0] && left[0] < left[1]);
     check("a temporary file", GetTempPathW(260, name) == 6 && GetTempFileNameW(name, L"pxa", 0, name + 100) && GetFileAttributesW(name + 100) == 0x20 && DeleteFileW(name + 100));
+    printf("UTF-8 stays: \xd0\xaf\xd1\x91 \xe2\x80\x94, Latin-1 does not: \xe4\n");
     printf("%u bytes written in %u ms, read in %u ms\n", SIZE, t2 - t, t3 - t2);
 }
 

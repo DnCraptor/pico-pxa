@@ -102,9 +102,30 @@ static void new_line(void) {
     memmove(text[0], text[1], (ROWS - 1) * COLS);
     memset(text[ROWS - 1], ' ', COLS);
 }
+/* The font is murr's: letters of code page 866, the last row of 437 */
+static uint8_t glyph(uint32_t c) {
+    static const uint16_t last[16] = { 0x2261, 0xb1, 0x2265, 0x2264, 0x2320, 0x2321, 0xf7, 0x2248, 0xb0, 0x2219, 0xb7, 0x221a, 0x207f, 0xb2, 0x25a0, 0xa0 };
+    if (c == 0x401) c = 0x415;                  /* it has no letter with two dots */
+    if (c == 0x451) c = 0x435;
+    if (c - 0x410 < 0x30) return c - 0x410 + 0x80;
+    if (c - 0x440 < 0x10) return c - 0x440 + 0xe0;
+    for (uint32_t i = 0; i < 16; i++) if (last[i] == c) return 0xf0 + i;
+    return c - 0x2010 < 6 ? '-' : c - 0x2018 < 4 ? '\'' : c - 0x201c < 4 || c == 0xab || c == 0xbb ? '"' : '?';
+}
+/* UTF-8, which may come in pieces; a byte that is none is shown as it is */
 static void put(const char *s, int n) {
+    static uint32_t code, more;
     while (n--) {
-        uint8_t c = *s++;
+        uint32_t c = (uint8_t)*s++;
+        if (more && c >> 6 == 2) {
+            code = code << 6 | (c & 63);
+            if (--more) continue;
+            c = glyph(code);
+        } else {
+            more = c >= 0xf0 && c < 0xf5 ? 3 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xc2 && c < 0xe0 ? 1 : 0;
+            code = c & (0x3f >> more);
+            if (more) continue;
+        }
         if (c == '\n') new_line();
         else if (c == '\r') cx = 0;
         else if (c == '\b') { if (cx) cx--; }

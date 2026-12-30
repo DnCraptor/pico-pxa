@@ -90,11 +90,18 @@ static bool put(stream_t *f, const void *from, u32 n) {
     if (!f->writes) { f->error = true; return false; }
     if (f->std && f->handle == (u32)INVALID) {
         char part[128];
-        for (u32 k = 0; n; ) {
+        for (u32 k = 0, whole = 0; n; ) {       /* UTF-8 stays as it is, what is none is taken as Latin-1 */
             uint8_t c = *s++;
+            if (!whole) {
+                const u32 more = c >= 0xf0 && c < 0xf5 ? 3 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xc2 && c < 0xe0 ? 1 : 0;
+                u32 j = 0;
+                while (j < more && j + 1 < n && s[j] >> 6 == 2) j++;
+                if (more && j == more) whole = more + 1;
+            }
             n--;
-            if (c >= 0x80) part[k++] = (char)(0xc0 | c >> 6);
-            if (c) part[k++] = (char)(c < 0x80 ? c : 0x80 | (c & 63));
+            if (whole) { whole--; part[k++] = (char)c; }
+            else if (c >= 0x80) { part[k++] = (char)(0xc0 | c >> 6); part[k++] = (char)(0x80 | (c & 63)); }
+            else if (c) part[k++] = (char)c;
             if (k > sizeof part - 3 || !n) { part[k] = 0; plat_debug(part); k = 0; }
         }
         return true;
