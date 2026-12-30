@@ -38,6 +38,7 @@ typedef struct net_sock {
     bool ended, finished;                       /* the other side sends no more; we do not */
     bool gone;                                  /* the program has closed it: what is in tx still goes out */
     bool local;                                 /* a stream to `pair`, in the same program */
+    bool tls;                                   /* tls.c's: not one of the list */
     uint8_t backlog;
     uint32_t ip, peer;
     uint16_t port, peer_port;

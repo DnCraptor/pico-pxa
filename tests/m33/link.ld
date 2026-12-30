@@ -1,7 +1,7 @@
 /* qemu -M mps2-an505: code and SRAM in SSRAM1 (secure alias), "PSRAM" at 0x80000000 */
 MEMORY {
-    CODE  (rwx) : ORIGIN = 0x10000000, LENGTH = 1M
-    SRAM  (rwx) : ORIGIN = 0x10100000, LENGTH = 3M
+    CODE  (rwx) : ORIGIN = 0x10000000, LENGTH = 1536K
+    SRAM  (rwx) : ORIGIN = 0x10180000, LENGTH = 2560K
 }
 ENTRY(reset)
 SECTIONS {

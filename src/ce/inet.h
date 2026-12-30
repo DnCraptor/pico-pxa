@@ -8,6 +8,7 @@
 
 #include "api.h"
 #include "../net/net.h"
+#include "../net/tls.h"
 
 typedef uint32_t u32;
 
@@ -15,10 +16,11 @@ enum { ERROR_FILE_NOT_FOUND = 2, ERROR_NOT_ENOUGH_MEMORY = 8, ERROR_NO_MORE_FILE
        ERROR_INSUFFICIENT_BUFFER = 122, ERROR_INVALID_NAME = 123, ERROR_NO_MORE_ITEMS = 259, ERROR_IO_PENDING = 997, ERROR_CANCELLED = 1223 };
 enum { INET_TIMEOUT = 12002, INET_EXTENDED_ERROR, INET_INTERNAL_ERROR, INET_INVALID_URL, INET_UNRECOGNIZED_SCHEME, INET_NAME_NOT_RESOLVED, INET_PROTOCOL_NOT_FOUND, INET_INVALID_OPTION,
        INET_BAD_OPTION_LENGTH, INET_OPTION_NOT_SETTABLE, INET_INCORRECT_USER = 12013, INET_INCORRECT_PASSWORD, INET_LOGIN_FAILURE, INET_INVALID_OPERATION, INET_CANCELLED, INET_WRONG_TYPE, INET_WRONG_STATE,
-       INET_ITEM_NOT_FOUND = 12028, INET_CANNOT_CONNECT, INET_ABORTED, INET_RESET, INET_REDIR_TO_HTTPS = 12039, FTP_IN_PROGRESS = 12110, FTP_DROPPED, HTTP_HEADER_NOT_FOUND = 12150,
+       INET_ITEM_NOT_FOUND = 12028, INET_CANNOT_CONNECT, INET_ABORTED, INET_RESET, INET_CERTIFICATE_DATE = 12037, INET_CERTIFICATE_NAME, INET_REDIR_TO_HTTPS, INET_REDIR_TO_HTTP, INET_AUTHORITY = 12045, FTP_IN_PROGRESS = 12110, FTP_DROPPED, HTTP_HEADER_NOT_FOUND = 12150,
        HTTP_DOWNLEVEL_SERVER, HTTP_INVALID_RESPONSE, HTTP_INVALID_HEADER, HTTP_INVALID_QUERY, HTTP_HEADER_EXISTS, HTTP_REDIRECT_FAILED, INET_NO_TLS };
 enum { FLAG_RELOAD = (int)0x80000000, FLAG_RAW_DATA = 0x40000000, FLAG_ASYNC = 0x10000000, FLAG_FROM_CACHE = 0x01000000, FLAG_SECURE = 0x00800000, FLAG_KEEP = 0x00400000,
-       FLAG_NO_REDIRECT = 0x00200000, FLAG_NO_COOKIES = 0x00080000, FLAG_NO_AUTH = 0x00040000, FLAG_PRAGMA_NOCACHE = 0x100 };
+       FLAG_NO_REDIRECT = 0x00200000, FLAG_NO_COOKIES = 0x00080000, FLAG_NO_AUTH = 0x00040000, FLAG_TO_HTTP = 0x8000,
+       FLAG_ANY_DATE = 0x2000, FLAG_ANY_NAME = 0x1000, FLAG_PRAGMA_NOCACHE = 0x100, SECURITY_ANY_AUTHORITY = 0x100 };
 enum { ON_RESOLVING = 10, ON_RESOLVED, ON_CONNECTING = 20, ON_CONNECTED, ON_SENDING = 30, ON_SENT, ON_RECEIVING = 40, ON_RECEIVED, ON_CLOSING = 50, ON_CLOSED, ON_CREATED = 60, ON_HANDLE_CLOSING = 70,
        ON_COMPLETE = 100, ON_REDIRECT = 110 };
 enum { SCHEME_PARTIAL = -2, SCHEME_UNKNOWN, SCHEME_DEFAULT, SCHEME_FTP, SCHEME_GOPHER, SCHEME_HTTP, SCHEME_HTTPS, SCHEME_FILE };
@@ -37,7 +39,9 @@ typedef struct inet {
     bool wide, async, busy;                     /* wide: the callback's texts */
     u32 connect_ms, send_ms, receive_ms;
     char *agent, *proxy, *no_proxy;             /* a session */
-    struct { net_sock_t *link; char *host; u32 port, since; } idle;     /* a session: one that can be used again */
+    struct { net_sock_t *link; char *where; } idle;            /* a session: one that can be used again, and to where it goes; a request: its own's where */
+    struct { tls_session_t *session; char *where; } known;      /* a session: the last server that spoke TLS */
+    u32 forgive, bits;                          /* SECURITY_FLAG_*, for certificates; the cipher's, 0: none */
     char *host, *user, *password;               /* a connection; a request: where it goes now */
     char *proxy_user, *proxy_password;
     u32 port, scheme;
@@ -75,6 +79,10 @@ u32 inet_run(inet_t *x, u32 (*fn)(u32 *a), const u32 *a, u32 n, u32 frees);
 /* A stream to there; 0 or the error. ip: if it is known */
 u32 inet_dial(inet_t *x, const char *host, u32 ip, u32 port, net_sock_t **link);
 void inet_hang_up(inet_t *x, net_sock_t **link);
+/* The same stream with TLS, *link then; where: what names it for the next time. 0 or the error: then *link is to be closed all the same */
+u32 inet_secure(inet_t *x, net_sock_t **link, const char *host, const char *where);
+void inet_close(net_sock_t *link);               /* and inet_poll(): for net_close() and net_poll(), as it may have TLS */
+void inet_poll(net_sock_t *link);
 u32 inet_send(inet_t *x, net_sock_t *link, const void *data, u32 n);
 /* Until something came (0), the other side has ended it (~0), or the error */
 u32 inet_wait(inet_t *x, net_sock_t *link);

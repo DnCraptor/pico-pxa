@@ -107,13 +107,13 @@ static bool past_the_proxy(const char *list, const char *host) {
     return false;
 }
 /* "host:80", "http=host:80;ftp=other:80", "http://host:80" */
-static char *the_proxy(const inet_t *s, const char *host, u32 *port) {
+static char *the_proxy(const inet_t *s, const char *host, bool secure, u32 *port) {
     if (!s->proxy || !*s->proxy || past_the_proxy(s->no_proxy, host)) return NULL;
     for (const char *p = s->proxy; *p; ) {
         u32 n = strcspn(p, "; ");
         const char *at = p, *eq = memchr(p, '=', n), *end = p + n;
         p = end + strspn(end, "; ");
-        if (eq) { if (eq - at != 4 || strncasecmp(at, "http", 4)) continue; at = eq + 1; }
+        if (eq) { if (eq - at != 4 + secure || strncasecmp(at, "https", 4 + secure)) continue; at = eq + 1; }
         if (end - at > 7 && !strncasecmp(at, "http://", 7)) at += 7;
         n = strcspn(at, ":/; ");
         *port = at[n] == ':' ? strtoul(at + n + 1, NULL, 10) & 0xffff : 80;
@@ -125,32 +125,70 @@ static char *the_proxy(const inet_t *s, const char *host, u32 *port) {
 static void release(inet_t *r) {
     inet_t *s = inet_session(r);
     if (!r->link) return;
-    if (!r->keep || s->closed || !r->idle.host || r->link->stage != NET_OPEN || r->link->ended || ring_used(&r->link->rx)) { inet_hang_up(r, &r->link); return; }
-    if (s->idle.link) net_close(s->idle.link);
-    inet_set(&s->idle.host, r->idle.host);
+    if (!r->keep || s->closed || !r->idle.where || r->link->stage != NET_OPEN || r->link->ended || ring_used(&r->link->rx)) { inet_hang_up(r, &r->link); return; }
+    if (s->idle.link) inet_close(s->idle.link);
+    inet_set(&s->idle.where, r->idle.where);
     s->idle.link = r->link;
-    s->idle.port = r->idle.port;
     r->link = NULL;
-    r->idle.host = NULL;
+    r->idle.where = NULL;
+}
+static void user_and_password(buf_t *b, const char *header, const char *user, const char *password);
+static u32 tunnel(inet_t *r) {                  /* the proxy only passes on what comes */
+    const inet_t *c = r->up;
+    buf_t b = { 0 };
+    char to[8];
+    snprintf(to, sizeof to, ":%u", (unsigned)(r->port & 0xffff));
+    for (u32 i = 0; i < 2; i++) { buf_text(&b, i ? " HTTP/1.1\r\nHost: " : "CONNECT "); buf_text(&b, r->host); buf_text(&b, to); }
+    buf_text(&b, "\r\n");
+    if (c->proxy_user && *c->proxy_user) user_and_password(&b, "Proxy-Authorization", c->proxy_user, c->proxy_password);
+    buf_text(&b, "\r\n");
+    u32 e = b.short_of ? ERROR_NOT_ENOUGH_MEMORY : inet_send(r, r->link, b.at, b.n), status = 0;
+    for (u32 line = b.n = 0; !e; line = b.n) {  /* up to an empty line */
+        e = inet_line(r, r->link, &b, MOST);
+        if (!e && !line) status = !strncmp(b.at, "HTTP/", 5) && strchr(b.at, ' ') ? strtoul(strchr(b.at, ' '), NULL, 10) : 0;
+        if (!e && b.n - line <= 2) break;
+        if (b.n > MOST) e = HTTP_INVALID_RESPONSE;
+    }
+    if (!e && status / 100 != 2) { snprintf(to, sizeof to, "%u", (unsigned)(status & 0xffff)); plat_debug("wininet: the proxy lets https not through: "); plat_debug(to); plat_debug("\n"); e = INET_CANNOT_CONNECT; }
+    buf_free(&b);
+    return e;
 }
 static u32 get_link(inet_t *r, bool *by_proxy, bool new) {    /* new: what the program writes itself cannot be sent twice */
     inet_t *s = inet_session(r);
     u32 port = r->port;
-    char *host = the_proxy(s, r->host, &port);
+    const bool secure = r->scheme == SCHEME_HTTPS;
+    char *host = the_proxy(s, r->host, secure, &port), t[24];
+    buf_t where = { 0 };                        /* what has to be the same for a stream to be used again */
     *by_proxy = host != NULL;
     if (!host) { host = inet_copy(r->host); port = r->port; }
     if (!host) return ERROR_NOT_ENOUGH_MEMORY;
     r->again = false;
-    ce_net_poll();
-    if (s->idle.link && s->idle.port == port && !strcasecmp(s->idle.host, host)) {
+    inet_poll(s->idle.link);
+    buf_text(&where, host);
+    snprintf(t, sizeof t, ":%u", (unsigned)(port & 0xffff));
+    buf_text(&where, t);
+    if (secure) {
+        snprintf(t, sizeof t, " %x %u ", (unsigned)r->forgive, (unsigned)(r->port & 0xffff));
+        buf_text(&where, t);
+        buf_text(&where, r->host);
+    }
+    if (where.short_of) { buf_free(&where); plat_free(host); return ERROR_NOT_ENOUGH_MEMORY; }
+    if (s->idle.link && !strcasecmp(s->idle.where, where.at)) {
         r->link = s->idle.link;
         s->idle.link = NULL;
         if (!new && r->link->stage == NET_OPEN && !r->link->ended && !ring_used(&r->link->rx)) r->again = true;
-        else { net_close(r->link); r->link = NULL; }
+        else { inet_close(r->link); r->link = NULL; }
     }
-    const u32 e = r->link ? 0 : inet_dial(r, host, 0, port, &r->link);
-    inet_set(&r->idle.host, host);              /* whose it is, for release() */
-    r->idle.port = port;
+    inet_set(&r->idle.where, where.at);         /* for release() */
+    u32 e = 0;
+    if (!r->link) {
+        e = inet_dial(r, host, 0, port, &r->link);
+        if (!e && secure && *by_proxy) e = tunnel(r);
+        if (!e && secure) e = inet_secure(r, &r->link, r->host, where.at);
+    }
+    plat_free(host);
+    if (secure) *by_proxy = false;              /* what goes through it is not for it */
+    r->bits = !e && secure ? tls_bits(r->link) : 0;
     return e;
 }
 
@@ -169,6 +207,7 @@ inet_t *http_open(inet_t *c, char *verb, char *path, const char *version, const 
         r->host = inet_copy(c->host);
         r->port = c->port;
         r->scheme = r->flags & FLAG_SECURE ? SCHEME_HTTPS : c->scheme;
+        r->forgive |= flags & (FLAG_ANY_DATE | FLAG_ANY_NAME);
         if (r->scheme == SCHEME_FTP) r->scheme = SCHEME_HTTP;
         r->old = version && !strcasecmp(version, "HTTP/1.0");
         if (referer && *referer) { buf_text(&r->ask, "Referer: "); buf_text(&r->ask, referer); buf_text(&r->ask, "\r\n"); }
@@ -206,11 +245,10 @@ static u32 send_request(inet_t *r, const void *data, u32 n, u32 total, bool more
     r->error = r->status = 0;
     r->at = r->left = r->size = 0;
     buf_free(&r->answer);
-    if (r->scheme == SCHEME_HTTPS) { plat_debug("wininet: https is not here yet\n"); return INET_NO_TLS; }
     u32 e = get_link(r, &by_proxy, more);
     if (e) return e;
     snprintf(t, sizeof t, ":%u", (unsigned)(r->port & 0xffff));
-    const char *port = r->port == 80 ? "" : t;
+    const char *port = r->port == (r->scheme == SCHEME_HTTPS ? 443 : 80) ? "" : t;
     buf_text(&b, r->verb);
     buf_text(&b, " ");
     if (by_proxy) { buf_text(&b, "http://"); buf_text(&b, r->host); buf_text(&b, port); }
@@ -227,7 +265,7 @@ static u32 send_request(inet_t *r, const void *data, u32 n, u32 total, bool more
     if (r->flags & (u32)(FLAG_RELOAD | FLAG_PRAGMA_NOCACHE) && !has(r, "Cache-Control") && !has(r, "Pragma")) buf_text(&b, "Cache-Control: no-cache\r\nPragma: no-cache\r\n");
     if (!(r->flags & FLAG_NO_COOKIES) && !has(r, "Cookie")) {
         buf_t cookies = { 0 };
-        cookies_for(r->host, r->path, false, &cookies);
+        cookies_for(r->host, r->path, r->scheme == SCHEME_HTTPS, &cookies);
         if (cookies.n) { buf_text(&b, "Cookie: "); buf_add(&b, cookies.at, cookies.n); buf_text(&b, "\r\n"); }
         buf_free(&cookies);
     }
@@ -331,8 +369,8 @@ static u32 follow(inet_t *r, bool repeat, bool *drop) {
     if (!base.short_of) new = url_join(base.at, to, 0);
     buf_free(&base);
     plat_free(to);
-    u32 e = !new || !url_split(new, strlen(new), false, &u) ? INET_INVALID_URL : ++r->redirects > REDIRECTS ? HTTP_REDIRECT_FAILED : u.scheme == SCHEME_HTTPS ? INET_NO_TLS : u.scheme != SCHEME_HTTP ? HTTP_REDIRECT_FAILED : 0;
-    if (e == INET_NO_TLS) plat_debug("wininet: sent on to https, which is not here yet\n");
+    u32 e = !new || !url_split(new, strlen(new), false, &u) ? INET_INVALID_URL : ++r->redirects > REDIRECTS ? HTTP_REDIRECT_FAILED : u.scheme != SCHEME_HTTP && u.scheme != SCHEME_HTTPS ? HTTP_REDIRECT_FAILED :
+            u.scheme == SCHEME_HTTP && r->scheme == SCHEME_HTTPS && !(r->flags & FLAG_TO_HTTP) ? INET_REDIR_TO_HTTP : 0;
     if (!e) {
         skip_body(r);
         inet_tell(r, ON_REDIRECT, new);
@@ -467,7 +505,7 @@ u32 body_ready(inet_t *r, bool wait, u32 *n) {
         if (here && (r->body != BODY_CHUNKED || r->left)) { *n = r->body != BODY_TO_THE_END && here > r->left ? (u32)r->left : here; return 0; }
         const u32 from = plat_ticks();
         for (bool first = true;; first = false) {               /* until there is more than that */
-            ce_net_poll();
+            inet_poll(r->link);
             if (r->closed) return INET_CANCELLED;
             if (!r->link || ring_used(&r->link->rx) != here) break;
             if (r->link->stage == NET_FAILED || r->link->ended) {

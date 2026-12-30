@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * A session (InternetOpen) has connections, a connection has requests or files; what is below keeps what is above.
- * There is no cache, and no https yet. What a call waits for lets the program's other threads run; closing the handle
+ * There is no cache. What a call waits for lets the program's other threads run; closing the handle
  * ends it. With INTERNET_FLAG_ASYNC, and a context, such a call runs in a thread of its own.
  */
 #include <stdio.h>
@@ -19,8 +19,9 @@
 
 static inet_t *all CE_COLD_BSS;
 static struct { char *text; u32 n; } said CE_COLD_BSS;
+static bool looked CE_COLD_BSS;                 /* for more authorities */
 void ce_cookies_end(void);
-void ce_inet_end(void) { all = NULL; memset(&said, 0, sizeof said); ce_cookies_end(); }         /* the memory goes with the program's */
+void ce_inet_end(void) { all = NULL; memset(&said, 0, sizeof said); ce_cookies_end(); tls_forget(); looked = false; }         /* the memory goes with the program's */
 
 u32 inet_no(u32 error) { ce_last_error = error; return 0; }
 
@@ -123,9 +124,10 @@ void inet_let_go(inet_t *x) {                   /* a user less */
     while (*p && *p != x) p = &(*p)->next;
     if (*p) *p = x->next;
     if (x->kind == INET_FTP) ftp_quit(x);
-    if (x->idle.link) net_close(x->idle.link);
-    if (x->link) net_close(x->link);
-    char **texts[] = { &x->agent, &x->proxy, &x->no_proxy, &x->idle.host, &x->host, &x->user, &x->password, &x->proxy_user, &x->proxy_password, &x->verb, &x->path };
+    if (x->idle.link) inet_close(x->idle.link);
+    if (x->link) inet_close(x->link);
+    tls_session_free(x->known.session);
+    char **texts[] = { &x->agent, &x->proxy, &x->no_proxy, &x->idle.where, &x->known.where, &x->host, &x->user, &x->password, &x->proxy_user, &x->proxy_password, &x->verb, &x->path };
     for (u32 i = 0; i < sizeof texts / sizeof *texts; i++) inet_set(texts[i], NULL);
     buf_free(&x->ask);
     buf_free(&x->answer);
@@ -144,7 +146,7 @@ inet_t *inet_new(inet_kind_t kind, inet_t *up, u32 context) {
     inet_t *x = plat_alloc(sizeof *x, 8);
     if (!x) { ce_last_error = ERROR_NOT_ENOUGH_MEMORY; return NULL; }
     *x = (inet_t){ .kind = kind, .up = up, .users = 1, .context = context, .connect_ms = 60000, .send_ms = 30000, .receive_ms = 60000 };
-    if (up) { x->callback = up->callback; x->wide = up->wide; x->async = up->async; x->connect_ms = up->connect_ms; x->send_ms = up->send_ms; x->receive_ms = up->receive_ms; }
+    if (up) { x->callback = up->callback; x->wide = up->wide; x->async = up->async; x->forgive = up->forgive; x->connect_ms = up->connect_ms; x->send_ms = up->send_ms; x->receive_ms = up->receive_ms; }
     x->handle = ce_handle_new(CE_INET, x, closed);
     if (!x->handle) { plat_free(x); return NULL; }
     if (up) up->users++;
@@ -268,19 +270,75 @@ u32 inet_dial(inet_t *x, const char *host, u32 ip, u32 port, net_sock_t **link) 
     inet_tell(x, ON_CONNECTED, at);
     return x->closed ? INET_CANCELLED : 0;
 }
+
+/* ---- TLS ---- */
+
+void *tls_calloc(size_t n, size_t size) {
+    void *p = size && n > 0x400000 / size ? NULL : plat_alloc(n * size, 8);
+    return p ? memset(p, 0, n * size) : NULL;
+}
+void tls_free(void *p) { if (p) plat_free(p); }
+u32 tls_utc(void) { return (u32)(date_now() / 10000000u - 11644473600u); }
+void inet_close(net_sock_t *link) { if (link->tls) tls_close(link); else net_close(link); }
+void inet_poll(net_sock_t *link) { ce_net_poll(); if (link && link->tls) tls_poll(link); }
+
+static void more_authorities(void) {            /* the user's own */
+    if (looked) return;
+    looked = true;
+    const u32 error = ce_last_error, h = ce_CreateFileW((u32)(uintptr_t)u"\\PXA\\roots.pem", (u32)CE_READ_ACCESS, 1, 0, 3, 0, 0);
+    if (h != ~0u) {
+        const u32 n = ce_GetFileSize(h, 0);
+        u32 got = 0;
+        char *t = n < 0x100000 ? plat_alloc(n + 1, 4) : NULL;
+        if (t) {
+            ce_ReadFile(h, (u32)(uintptr_t)t, n, (u32)(uintptr_t)&got, 0);
+            t[got] = 0;
+            if (!tls_trust(t, got)) plat_debug("wininet: no certificate in \\PXA\\roots.pem\n");
+            plat_free(t);
+        }
+        ce_CloseHandle(h);
+    }
+    ce_last_error = error;
+}
+u32 inet_secure(inet_t *x, net_sock_t **link, const char *host, const char *where) {
+    inet_t *top = inet_session(x);
+    const bool known = top->known.where && !strcmp(top->known.where, where);
+    more_authorities();
+    net_sock_t *s = tls_open(*link, host, (x->forgive & FLAG_ANY_DATE ? TLS_DATE : 0) | (x->forgive & FLAG_ANY_NAME ? TLS_NAME : 0) | (x->forgive & SECURITY_ANY_AUTHORITY ? TLS_AUTHORITY : 0),
+                             known ? top->known.session : NULL);
+    if (!s) return ERROR_NOT_ENOUGH_MEMORY;
+    *link = s;
+    int k;
+    for (const u32 from = plat_ticks(); (k = tls_shake(s)) <= 0; ce_Sleep(1)) {
+        ce_net_poll();
+        if (x->closed) return INET_CANCELLED;
+        if (k < 0) break;
+        if (plat_ticks() - from >= x->connect_ms) return INET_TIMEOUT;
+    }
+    tls_session_free(top->known.session);       /* what it says now is newer; nothing, after a failure */
+    top->known.session = k > 0 ? tls_session(s) : NULL;
+    inet_set(&top->known.where, top->known.session ? inet_copy(where) : NULL);
+    if (k > 0) return 0;
+    const u32 wrong = tls_wrong(s);
+    char t[200];
+    snprintf(t, sizeof t, "wininet: https with %.100s: %s\n", host, wrong & TLS_AUTHORITY ? "nobody we trust has signed its certificate" : wrong & TLS_NAME ? "its certificate is another one's" :
+             wrong & TLS_DATE ? "its certificate is too old or too new, or our clock is wrong" : tls_word(s));
+    plat_debug(t);
+    return wrong & TLS_AUTHORITY ? INET_AUTHORITY : wrong & TLS_NAME ? INET_CERTIFICATE_NAME : wrong & TLS_DATE ? INET_CERTIFICATE_DATE : INET_NO_TLS;
+}
 void inet_hang_up(inet_t *x, net_sock_t **link) {
     if (!*link) return;
     net_sock_t *n = *link;
     *link = NULL;
     inet_tell(x, ON_CLOSING, NULL);
-    net_close(n);
+    inet_close(n);
     inet_tell(x, ON_CLOSED, NULL);
 }
 u32 inet_send(inet_t *x, net_sock_t *link, const void *data, u32 n) {
     const uint8_t *p = data;
     u32 from = plat_ticks();
     while (n) {
-        const u32 took = net_send(link, p, n);
+        const u32 took = link->tls ? tls_send(link, p, n) : net_send(link, p, n);
         p += took;
         n -= took;
         ce_net_poll();
@@ -294,7 +352,7 @@ u32 inet_send(inet_t *x, net_sock_t *link, const void *data, u32 n) {
 }
 u32 inet_wait(inet_t *x, net_sock_t *link) {
     for (const u32 from = plat_ticks();; ce_Sleep(1)) {
-        ce_net_poll();
+        inet_poll(link);
         if (x->closed) return INET_CANCELLED;
         if (ring_used(&link->rx)) return 0;
         if (link->stage == NET_FAILED) return INET_RESET;
@@ -529,7 +587,7 @@ u32 ce_InternetSetStatusCallbackW(u32 h, u32 callback) { return set_callback(h, 
 u32 ce_InternetSetStatusCallback(u32 h, u32 callback) { return set_callback(h, callback, false); }
 
 enum { O_CALLBACK = 1, O_CONNECT_TIMEOUT, O_CONNECT_RETRIES, O_CONNECT_BACKOFF, O_SEND_TIMEOUT, O_RECEIVE_TIMEOUT, O_DATA_SEND_TIMEOUT, O_DATA_RECEIVE_TIMEOUT, O_HANDLE_TYPE, O_READ_BUFFER = 12, O_WRITE_BUFFER,
-       O_PARENT = 21, O_KEEP, O_REQUEST_FLAGS, O_EXTENDED_ERROR, O_OFFLINE = 26, O_USERNAME = 28, O_PASSWORD, O_SECURITY_FLAGS = 31, O_DATAFILE = 33, O_URL, O_REFRESH = 37, O_PROXY, O_SETTINGS_CHANGED, O_VERSION, O_USER_AGENT,
+       O_PARENT = 21, O_KEEP, O_REQUEST_FLAGS, O_EXTENDED_ERROR, O_OFFLINE = 26, O_USERNAME = 28, O_PASSWORD, O_SECURITY_FLAGS = 31, O_DATAFILE = 33, O_URL, O_KEY_BITS = 36, O_REFRESH, O_PROXY, O_SETTINGS_CHANGED, O_VERSION, O_USER_AGENT,
        O_END_SESSION, O_PROXY_USER, O_PROXY_PASSWORD, O_CONTEXT, O_CONNECTED_STATE = 50, O_HTTP_VERSION = 59, O_MAX_CONNECTIONS = 73, O_MAX_CONNECTIONS_1_0 };
 static u32 limits[2] CE_COLD_BSS;               /* what the program set, 0: nothing; told, not kept to */
 
@@ -593,7 +651,8 @@ static u32 query_option(u32 h, u32 option, u32 to, u32 length, bool wide) {
         case O_KEEP: v = 1; break;
         case O_REQUEST_FLAGS: v = 0; break;
         case O_OFFLINE: v = 0; break;
-        case O_SECURITY_FLAGS: v = c->scheme == SCHEME_HTTPS ? 1 : 0; break;
+        case O_SECURITY_FLAGS: v = x->forgive | ((x->path ? x : c)->scheme == SCHEME_HTTPS ? 1u | (x->bits ? 0x20000000u : 0) : 0); break;       /* 128 bits, or more */
+        case O_KEY_BITS: v = x->bits; break;
         case O_CONTEXT: v = x->context; break;
         case O_USERNAME: s = c->user ? c->user : ""; break;
         case O_PASSWORD: s = c->password ? c->password : ""; break;
@@ -642,7 +701,8 @@ static u32 set_option(u32 h, u32 option, u32 from, u32 n, bool wide) {
     const u32 v = *G(const u32, from);
     switch (option) {
     case O_MAX_CONNECTIONS: case O_MAX_CONNECTIONS_1_0: limits[option - O_MAX_CONNECTIONS] = v; return 1;
-    case O_CONNECTED_STATE: case O_CONNECT_RETRIES: case O_CONNECT_BACKOFF: case O_READ_BUFFER: case O_WRITE_BUFFER: case O_SECURITY_FLAGS: return 1;
+    case O_CONNECTED_STATE: case O_CONNECT_RETRIES: case O_CONNECT_BACKOFF: case O_READ_BUFFER: case O_WRITE_BUFFER: return 1;
+    case O_SECURITY_FLAGS: if (x) x->forgive = v & (FLAG_ANY_DATE | FLAG_ANY_NAME | SECURITY_ANY_AUTHORITY); return 1;
     case O_CONNECT_TIMEOUT: if (x) x->connect_ms = v; return 1;                 /* ~0: for ever */
     case O_SEND_TIMEOUT: case O_DATA_SEND_TIMEOUT: if (x) x->send_ms = v; return 1;
     case O_RECEIVE_TIMEOUT: case O_DATA_RECEIVE_TIMEOUT: if (x) x->receive_ms = v; return 1;

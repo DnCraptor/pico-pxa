@@ -8,6 +8,7 @@
 #include "at.h"
 #include "net.h"
 #include "serial.h"
+#include "tls.h"
 
 #ifndef CE_COLD_BSS
 #define CE_COLD_BSS
@@ -230,6 +231,7 @@ int net_lookup(const char *name, uint32_t *ip) {
 
 static struct { net_sock_t s; uint8_t rx[128], tx[128]; bool open, asked, known; uint32_t ip, due, tries; } ntp CE_COLD_BSS;
 
+bool net_time_known(void) { return ntp.known; }
 static void time_poll(void) {
     static const char server[] = "pool.ntp.org";
     uint8_t p[48] = { 0x23 };                   /* version 4, a client */

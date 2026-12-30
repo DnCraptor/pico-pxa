@@ -106,7 +106,7 @@ endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
 set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/sound.c src/ui.c src/card.c src/usb.c src/usbserial.c src/serial.c src/network.c
-    src/net/net.c src/net/at.c src/net/esp.c src/net/modem.c src/net/stack.c
+    src/net/net.c src/net/at.c src/net/esp.c src/net/modem.c src/net/stack.c src/net/tls.c
     src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/seh.c src/ce/file.c src/ce/map.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
     src/ce/control.c src/ce/button.c src/ce/edit.c src/ce/list.c src/ce/combo.c src/ce/scroll.c src/ce/caret.c src/ce/dialog.c src/ce/menu.c src/ce/filedlg.c
     src/ce/common.c src/ce/imagelist.c src/ce/icons.c src/ce/toolbar.c src/ce/header.c src/ce/listview.c src/ce/treeview.c src/ce/tabs.c src/ce/date.c
@@ -123,6 +123,8 @@ set(COLD "_COLD_BSS=__attribute__((section(\".psram_bss\")))")
 set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT${COLD}")
 set_source_files_properties(src/ce/coredll_tab.c src/ce/module.c src/ce/thread.c src/ce/registry.c src/ce/gdi.c src/ce/message.c src/ce/menu.c src/ce/filedlg.c src/ce/launch.c src/ce/sock.c src/ce/inet.c src/ce/url.c
     src/net/net.c src/net/at.c src/net/esp.c src/net/modem.c src/net/stack.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
+set_source_files_properties(src/net/tls.c PROPERTIES COMPILE_OPTIONS -Os OBJECT_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/src/net/roots.bin
+    COMPILE_DEFINITIONS "CE${COLD};TLS_ROOTS=\"${CMAKE_CURRENT_LIST_DIR}/src/net/roots.bin\"")
 file(GLOB FONTS ${CMAKE_CURRENT_LIST_DIR}/src/ce/fonts/*.ttf)       # they get into fonts.c by .incbin
 set_source_files_properties(src/ce/fonts.c PROPERTIES OBJECT_DEPENDS "${FONTS}"
     COMPILE_DEFINITIONS "CE${COLD};CE_FONTS=\"${CMAKE_CURRENT_LIST_DIR}/src/ce/fonts/\"")
@@ -143,6 +145,21 @@ foreach(LIBRARY pico_lwip_core pico_lwip_core4)
     get_target_property(FILES ${LIBRARY} INTERFACE_SOURCES)
     set_source_files_properties(${FILES} PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 endforeach()
+# TLS for https: src/net/tls.c, by Mbed TLS, of which only this is wanted. Its memory is the pool.
+if(NOT PICO_MBEDTLS_PATH)
+    set(PICO_MBEDTLS_PATH ${PICO_SDK_PATH}/lib/mbedtls)
+endif()
+if(NOT EXISTS ${PICO_MBEDTLS_PATH}/library/ssl_tls12_client.c)
+    message(FATAL_ERROR "The Pico SDK in ${PICO_SDK_PATH} has no Mbed TLS 3. There: git submodule update --init lib/mbedtls")
+endif()
+set(TLS_FILES aes asn1parse asn1write base64 bignum bignum_core chacha20 chachapoly cipher cipher_wrap constant_time ctr_drbg ecdh ecdsa ecp ecp_curves gcm md oid pem
+    pk pk_ecc pk_wrap pkparse platform platform_util poly1305 rsa rsa_alt_helpers sha256 sha512 ssl_ciphersuites ssl_client ssl_msg ssl_tls ssl_tls12_client x509 x509_crt)
+list(TRANSFORM TLS_FILES PREPEND ${PICO_MBEDTLS_PATH}/library/)
+list(TRANSFORM TLS_FILES APPEND .c)
+target_sources(pico_pxa PRIVATE ${TLS_FILES})
+set_source_files_properties(${TLS_FILES} PROPERTIES COMPILE_OPTIONS -Os)
+target_include_directories(pico_pxa SYSTEM PRIVATE ${PICO_MBEDTLS_PATH}/include)
+target_compile_definitions(pico_pxa PRIVATE "MBEDTLS_CONFIG_FILE=<tls_config.h>")
 if(FRANK_BOARD STREQUAL "M2")       # in the banner and the settings: src/board_name.h
     target_compile_definitions(pico_pxa PRIVATE FRANK_BOARD_IS_M2=1)
 endif()

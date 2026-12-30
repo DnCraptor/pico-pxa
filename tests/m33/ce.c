@@ -114,7 +114,7 @@ uint32_t plat_memory(uint32_t *left) {
     return HEAP_HI - HEAP_LO;
 }
 bool plat_readable(uint32_t from, uint32_t n, bool write) {     /* code and SRAM, "flash" and "PSRAM" */
-    const uint32_t lo = write ? 0x10100000 : 0x10000000, hi = 0x10400000, far = write ? POOL_LO : FLASH_LO;
+    const uint32_t lo = write ? 0x10180000 : 0x10000000, hi = 0x10400000, far = write ? POOL_LO : FLASH_LO;
     return (from >= lo && from < hi && n <= hi - from) || (from >= far && from < HEAP_HI && n <= HEAP_HI - from);
 }
 void plat_debug(const char *s) { say(s); }

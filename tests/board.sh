@@ -229,20 +229,27 @@ until OK ls
 E
 # The network: a module with Espressif's AT firmware at the pins, and one with ZiModem behind an adapter in the USB port
 # (net/*.py say what they are). Some of the adapter's packets are said twice.
+# net-tls: https, without the other two programs.
 # net NAME MODEL CONFIG KEYS...: MODEL is started first, at a PORT of its own; CONFIG is the settings' "network"
 net() {
-    local d="$OUT/$1" port=$((10000 + $$ % 10000 * 2)) i k=("${@:4}") n=134 less=
+    local d="$OUT/$1" port=$((10000 + $$ % 10000 * 2)) i k=("${@:4}") n=134 less= runs=2
+    [ $1 != net-tls ] || { n=25; runs=1; }
     [[ $3 != usb ]] || { less=" short"; n=131; }
-    rm -rf "$d"; mkdir -p "$d/PXA"; cp ../PXA/{sock,inet}.exe "$d/PXA/"; printf 'network = %s\r\ntime_zone = 3\r\n' "$3" > "$d/PXA/config.ini"
+    rm -rf "$d"; mkdir -p "$d/PXA"; cp ../PXA/{sock,inet,tls}.exe "$d/PXA/"; printf 'network = %s\r\ntime_zone = 3\r\n' "$3" > "$d/PXA/config.ini"
     python3 net/$2 tcp:$port > "$d/model" 2>&1 & local model=$!
     for i in $(seq 100); do grep -q '^ready\|^no way' "$d/model" && break; sleep .1; done
     if ! grep -q '^ready' "$d/model"; then echo "skip   $1  $(tail -1 "$d/model")"; kill $model 2> /dev/null; return; fi
-    { echo "until network: it is"; echo "console ~C run sock.exe $(sed -n 's/^ready //p' "$d/model") short~"; echo "until a name: ok"
-      [[ $3 != usb ]] || for i in 1 2 3 4; do echo "noise 1"; echo "wait 400"; done; echo "until OK run"
-      echo "console ~C run inet.exe $(sed -n 's/^ready //p' "$d/model")$less~"; echo "until OK run"; echo "console ~C wifi~"; echo "until OK wifi"; } > "$OUT/$1.in"
+    { echo "until network: it is"
+      local at=$(sed -n 's/^ready //p' "$d/model")
+      if [ $1 = net-tls ]; then echo "console ~C run tls.exe $at short~"; echo "until OK run"
+      else
+          echo "console ~C run sock.exe $at short~"; echo "until a name: ok"
+          [[ $3 != usb ]] || for i in 1 2 3 4; do echo "noise 1"; echo "wait 400"; done; echo "until OK run"
+          echo "console ~C run inet.exe $at$less~"; echo "until OK run"; echo "console ~C wifi~"; echo "until OK wifi"
+      fi; } > "$OUT/$1.in"
     timeout 480 "$RUN" "$IMAGE" FLASH=16 PSRAM=8 "SD=$d" MS=40000 "SCRIPT=$OUT/$1.in" "${k[@]/PORT/$port}" > "$OUT/$1.txt" 2>&1
     kill $model 2> /dev/null
-    if [ "$(grep -ac '^exit code 0,' "$OUT/$1.txt")" = 2 ] && [ "$(grep -ac ': ok' "$OUT/$1.txt")" = $n ]; then echo "ok     $1  $(grep -a 'KB/s' "$OUT/$1.txt" | tr -d '\r' | paste -sd,)"; else echo "WRONG  $1: $OUT/$1.txt"; fi
+    if [ "$(grep -ac '^exit code 0,' "$OUT/$1.txt")" = $runs ] && [ "$(grep -ac ': ok' "$OUT/$1.txt")" = $n ]; then echo "ok     $1  $(grep -a 'KB/s\|^[0-9]* ms' "$OUT/$1.txt" | tr -d '\r' | paste -sd,)"; else echo "WRONG  $1: $OUT/$1.txt"; fi
 }
 SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && python3 picture.py \$OUT/\$1-2.png \$SCALE $COLOURS 150,95,30,12=K && grep -a 'exit code 0,' \$log"
 {
@@ -263,7 +270,7 @@ SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && pyth
     fi
 } > "$OUT/list2"
 if "$RUN" 2>&1 | grep -q ' SERIAL='; then
-    echo "net-pins|esp.py 2.2|gpio38|SERIAL=38:PORT"; echo "net-pad|esp.py 1.7|gpio20|SERIAL=20:PORT|PAD=0"
+    echo "net-pins|esp.py 2.2|gpio38|SERIAL=38:PORT"; echo "net-tls|esp.py 2.2|gpio38|SERIAL=38:PORT"; echo "net-pad|esp.py 1.7|gpio20|SERIAL=20:PORT|PAD=0"
     echo "net-ch340|modem.py 4.0.4|usb|USB=CH340|USB_SERIAL=PORT"; echo "net-acm|modem.py 4.0.2|usb|USB=ACM|USB_SERIAL=PORT"
 fi > "$OUT/list3"
 export -f one with net; export RUN IMAGE OUT

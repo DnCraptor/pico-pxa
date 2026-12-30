@@ -19,7 +19,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c; exe font ce/font.c; exe sock ce/sock.c; exe inet ce/inet.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c; exe font ce/font.c; exe sock ce/sock.c; exe inet ce/inet.c; exe tls ce/tls.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c; exe shell --rc ce/shell.rc ce/shell.c
     mkdir -p ../PXA/cab; exe cab/cab ce/cab.c; python3 cab.py ../PXA/cab
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
@@ -43,13 +43,18 @@ if [ -f "$SDK/lib/lwip/src/core/tcp.c" ]; then
     NET="-DWITH_LWIP -isystem $SDK/lib/lwip/src/include -isystem $SDK/src/rp2_common/pico_lwip/include ../src/net/*.c"
     for f in init def dns inet_chksum ip mem memp netif pbuf tcp tcp_in tcp_out timeouts udp ipv4/icmp ipv4/ip4 ipv4/ip4_addr; do NET="$NET $SDK/lib/lwip/src/core/$f.c"; done
 fi
-build_ce() { $M $I $2 -I../src/net m33/wire.c $NET -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 '-DCE_FONTS="../src/ce/fonts/"' -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
+TLS="$SDK/lib/mbedtls"; TLS_FLAGS=("-DMBEDTLS_CONFIG_FILE=<tls_config.h>" -I../src/net -isystem "$TLS/include")
+[ -f "$TLS/library/ssl_tls12_client.c" ] || { echo "no Mbed TLS in the Pico SDK, $SDK. There: git submodule update --init lib/mbedtls"; exit 1; }
+build_tls() { # its files are those of CMakeLists.txt
+    local f; mkdir -p "$B/tls"; rm -f "$B"/tls/*.o "$B/tls.a"
+    for f in $(sed -n '/^set(TLS_FILES/,/)/p' ../CMakeLists.txt | tr -d '()' | sed 's/^set *TLS_FILES//'); do echo "$f"; done | xargs -P 4 -I@ $M "${TLS_FLAGS[@]}" -c "$TLS/library/@.c" -o "$B/tls/@.o" && arm-none-eabi-ar rcs "$B/tls.a" "$B"/tls/*.o; }
+build_ce() { $M $I $2 "${TLS_FLAGS[@]}" '-DTLS_ROOTS="../src/net/roots.bin"' m33/wire.c $NET -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 '-DCE_FONTS="../src/ce/fonts/"' -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" "$B/tls.a" -o "$B/$1.elf" -lm -lc -lgcc; }
 
 m33() { # harness program [arguments, "" for none]
     qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -icount shift=0,sleep=off \
         -semihosting-config enable=on,target=native,arg=x,arg="$2${3+ $3}" -kernel "$B/$1.elf"; }
 [ -f $FAT/ff.c ] || { echo "no FatFs: git submodule update --init"; exit 1; }
-build_fat
+build_fat; build_tls
 case $MODE in
 exe) build_ce ce; m33 ce "$FILE" "${@:3}"; exit;;
 sweep) build_ce sweep -DXLAT_SWEEP; m33 sweep "$FILE"; exit;;
@@ -190,19 +195,19 @@ one_inet() { # name harness [--reloc] [--thumb]: with a server in the program
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/inet.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = 37 ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-one_net() { # name esp|modem VERSION [falls|cold|inet]: over a model of a module (net/), in real time; inet: wininet.dll
-    local d="$B/$1" i n=58 w=pins words= net= p=sock; [ $2 = esp ] || w=usb; [ "$4" != inet ] || { p=inet; n=90; }
+one_net() { # name esp|modem VERSION [falls|cold|inet|tls]: over a model of a module (net/), in real time; inet, tls: wininet.dll
+    local d="$B/$1" i n=58 w=pins words= net= p=sock; [ $2 = esp ] || w=usb; [ "$4" != inet ] || { p=inet; n=90; }; [ "$4" != tls ] || { p=tls; n=25; }
     case $3$4 in 1.3) n=57; words=old;; *falls) n=43; words=breaks;; *cold) net="list\njoin home secret"; [ $2 = modem ] || net="$net, word";; esac
-    rm -rf "$d"; mkdir -p "$d"; python3 ../tools/cepe.py -o "$d/$p.exe" ce/$p.c || { echo "FAIL $1"; return 1; }
+    rm -rf "$d"; mkdir -p "$d"; : > "$d/model"; python3 ../tools/cepe.py -o "$d/$p.exe" ce/$p.c || { echo "FAIL $1"; return 1; }
     printf "$w\n$net\n" > "$d/$p.exe.net"; [ $p = sock ] || truncate -s 2M "$d/$p.exe.img"
-    python3 net/$2.py $3 "$d/wire" "$d/control" ${4#inet} > "$d/model" 2>&1 & local model=$!
+    python3 net/$2.py $3 "$d/wire" "$d/control" $(echo $4 | grep "falls\|cold") > "$d/model" 2>&1 & local model=$!
     for i in $(seq 100); do grep -q '^ready\|^no way' "$d/model" && break; sleep .1; done
     [ $w = pins ] || [ -f "$SDK/lib/lwip/src/core/tcp.c" ] || echo "no way: no lwIP" >> "$d/model"
     if grep -q '^no way' "$d/model"; then echo "skip $1  $(grep '^no way' "$d/model")"; kill $model 2> /dev/null; return 0; fi
     timeout 100 qemu-system-arm -M mps2-an505 -nographic -monitor none -serial "unix:$d/wire" -serial "unix:$d/control" \
         -semihosting-config enable=on,target=native,arg=x,arg="$d/$p.exe $(sed -n 's/^ready //p' "$d/model") $words" -kernel "$B/ce.elf" > "$B/$1.out" 2>&1 || true
     kill $model 2> /dev/null; wait $model 2> /dev/null
-    if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = $n ] && ! grep -q 'joined: no' "$B/$1.out"; then echo "ok   $1  $(grep 'KB/s\|a break' "$B/$1.out" | tr -d '\r' | paste -sd,)"
+    if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = $n ] && ! grep -q 'joined: no' "$B/$1.out"; then echo "ok   $1  $(grep 'KB/s\|a break\|^[0-9]* ms' "$B/$1.out" | tr -d '\r' | paste -sd,)"
     else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; grep Error "$d/model"; return 1; fi
 }
 one_fault() { # name [--thumb]: the program ends, its file is closed, and the next one runs
@@ -220,7 +225,7 @@ export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_
 export B G LOW HIGH CASES SDK
 { echo one_net net-modem-falls modem 4.0.4 falls; echo one_net net-esp-falls esp 1.7 falls; echo one_net net-modem modem 4.0.2; echo one_net net-modem-joins modem 4.0.4 cold
   for i in 1.3 1.7 2.2 5.0; do echo one_net net-esp-$i esp $i; done; echo one_net net-esp-joins esp 2.2 cold
-  echo one_net inet-modem modem 4.0.4 inet; echo one_net inet-esp-1.3 esp 1.3 inet; echo one_net inet-esp-1.7 esp 1.7 inet; echo one_net inet-esp-2.2 esp 2.2 inet
+  echo one_net tls-modem modem 4.0.4 tls; echo one_net tls-esp-1.3 esp 1.3 tls; echo one_net tls-esp-2.2 esp 2.2 tls; echo one_net inet-modem modem 4.0.4 inet; echo one_net inet-esp-1.3 esp 1.3 inet; echo one_net inet-esp-1.7 esp 1.7 inet; echo one_net inet-esp-2.2 esp 2.2 inet
   echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_map map ce; echo one_map map-hard hard --reloc; echo one_map map-thumb hard --thumb

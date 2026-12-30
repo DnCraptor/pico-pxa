@@ -1,0 +1,6 @@
+src/net/roots.bin holds the names, keys and times of the certificate authorities that Mozilla trusts for web sites,
+taken by tools/roots.py from the Python package certifi 2026.11.20, which has them from Mozilla's certdata.txt:
+https://hg.mozilla.org/mozilla-central/file/tip/security/nss/lib/ckfw/builtins/certdata.txt
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.

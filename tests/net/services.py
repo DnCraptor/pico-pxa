@@ -1,9 +1,9 @@
-"""pico-pxa: what tests/ce/sock.c and tests/ce/inet.c talk to: services on this computer.
+"""pico-pxa: what tests/ce/sock.c, inet.c and tls.c talk to: services on this computer.
 
     services.py             for a board in the same network: "run sock.exe" there with this computer's address
 SPDX-License-Identifier: MIT
 """
-import asyncio, socket, struct, sys, time, zlib
+import asyncio, os, socket, ssl, struct, sys, time, zlib
 
 NAMES = {'pxa.test', 'other.test', 'pool.ntp.org'}
 
@@ -61,6 +61,17 @@ async def http(r, w):
         verb, path, version = lines[0].split(' ')
         fields = {k.lower(): v.strip() for k, _, v in (l.partition(':') for l in lines[1:] if l)}
         if path.startswith('http://'): path = '/' + path[7:].partition('/')[2]
+        if verb == 'CONNECT':                    # it passes on what comes, whoever is meant
+            if fields.get('proxy-authorization') != 'Basic bWU6eA==': w.write(b'HTTP/1.1 407 Who?\r\nContent-Length: 0\r\n\r\n'); return
+            r2, w2 = await asyncio.open_connection(w.get_extra_info('sockname')[0], w.get_extra_info('sockname')[1] - 4080 + int(path.rpartition(':')[2]))
+            w.write(b'HTTP/1.1 200 Through\r\nX: y\r\n\r\n')
+            async def pass_on(a, b):
+                try:
+                    while data := await a.read(4096): b.write(data); await b.drain()
+                except OSError: pass
+                finally: b.close()
+            await asyncio.gather(pass_on(r, w2), pass_on(r2, w))
+            return
         path, _, query = path.partition('?')
         body, count = b'', count + 1
         if fields.get('transfer-encoding') == 'chunked':
@@ -68,6 +79,7 @@ async def http(r, w):
             await r.readline()
         else: body = await r.readexactly(int(fields.get('content-length', 0)))
         status, extra, data, length = '200 OK', [], b'hello, CE\n', True
+        name = fields.get('host', '').partition(':')[0]
         here = 'http://%s%s' % (fields.get('host', ''), path)
         if path == '/hello': extra = ['Content-Type: text/plain', 'Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT', 'X-Two: one', 'X-Two: two', 'X-Long: first', '  second']
         elif path == '/bytes':
@@ -77,11 +89,11 @@ async def http(r, w):
                 status, extra, data = '206 Partial Content', ['Content-Range: bytes %d-%d/%d' % (at, len(data) - 1, len(data))], data[at:]
         elif path == '/echo': data = head + body
         elif path == '/crc': data = b'%08x' % zlib.crc32(body)
-        elif path in ('/302', '/307', '/loop', '/other', '/https'):
+        elif path in ('/302', '/307', '/loop', '/other', '/https', '/http'):
             status = ('307' if path == '/307' else '302') + ' Elsewhere'
-            extra = ['Location: ' + {'/loop': here, '/other': 'http://other.test:4080/echo', '/https': 'https://pxa.test/'}.get(path, 'a/../echo?' + query)]
+            extra = ['Location: ' + {'/loop': here, '/other': 'http://other.test:4080/echo', '/https': 'https://%s:4443/echo' % name, '/http': 'http://%s:4080/echo' % name}.get(path, 'a/../echo?' + query)]
         elif path == '/secret' and fields.get('authorization') != 'Basic YWxhZGRpbjpvcGVuIHNlc2FtZQ==': status, extra = '401 No', ['WWW-Authenticate: Basic realm="cave"']
-        elif path == '/set': extra = ['Set-Cookie: one=1; path=/', 'Set-Cookie: two=2; path=/other', 'Set-Cookie: three=3; path=/; expires=Sun, 06 Nov 1994 08:49:37 GMT', 'Set-Cookie: four=4; path=/; domain=nowhere.test']
+        elif path == '/set': extra = ['Set-Cookie: one=1; path=/', 'Set-Cookie: two=2; path=/other', 'Set-Cookie: three=3; path=/; expires=Sun, 06 Nov 1994 08:49:37 GMT', 'Set-Cookie: four=4; path=/; domain=nowhere.test', 'Set-Cookie: five=5; path=/; secure']
         elif path == '/none': status, data, length = '204 Nothing', b'', False
         elif path == '/slow':                    # says nothing until the other side is tired of it: an emulated board has slower seconds
             await r.read()
@@ -202,6 +214,15 @@ class Names(Echo):
         self.t.sendto(head + data[12:at + 5] + (b'\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4' + here if known else b''), peer)
 
 
+def secured(name, ciphers=None, oldest=None):
+    """With a certificate of tls/"""
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.load_cert_chain(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tls', name + '.pem'))
+    if ciphers: c.set_ciphers(ciphers)
+    if oldest: c.minimum_version = oldest
+    return c
+
+
 def usual(baud):                                 # what a divider makes of a usual speed is that speed
     return next((s for s in (1200, 9600, 115200, 230400, 460800, 921600) if abs(baud - s) < s / 40), baud)
 
@@ -223,6 +244,8 @@ async def start(ip, port, reach=lambda port, w: (w.get_extra_info('peername')[0]
         s = socket.create_server((ip, port(n)))
         if n == 4004: s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         await asyncio.start_server(serve(fn), sock=s, limit=1 << 20)
+    for n, how in {4443: ('rsa',), 4444: ('ec', 'ECDHE-ECDSA-CHACHA20-POLY1305'), 4445: ('old',), 4446: ('stranger',), 4447: ('ec', None, ssl.TLSVersion.TLSv1_3)}.items():
+        await asyncio.start_server(serve(http), sock=socket.create_server((ip, port(n))), limit=1 << 20, ssl=secured(*how))
     for n, kind in {7: Echo, 4005: Elsewhere, 123: Clock, **({53: Names} if dns else {})}.items():
         await loop.create_datagram_endpoint(kind, (ip, port(n)))
 

@@ -137,7 +137,7 @@ static DWORD serve(void *arg) {                         /* the third connection 
         const SOCKET c = accept(s, 0, 0);
         int n = 0, k;
         if (c == ~0u) return 0;
-        while (n < 999 && (k = recv(c, ask + n, 999 - n, 0)) > 0) { ask[n += k] = 0; if (strstr(ask, "\r\n\r\n")) break; }
+        while (n < 999 && (k = recv(c, ask + n, 999 - n, 0)) > 0) { ask[n += k] = 0; if (strstr(ask, "\r\n\r\n") || ask[0] == 22) break; }         /* 22: TLS */
         if (!strncmp(ask, "GET /silent", 11)) { while (recv(c, ask, 1, 0) > 0) { } closesocket(c); continue; }
         static const char answer[] = "HTTP/1.1 200 Fine\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n";
         send(c, answer, sizeof answer - 1, 0);
@@ -183,7 +183,7 @@ static void local(void) {
     const DWORD from = GetTickCount();
     check("a time limit", failed(InternetOpenUrlA(i, "http://127.0.0.1:9032/silent", 0, 0, 0, 0) != 0, 12002) && GetTickCount() - from < 3000);
     check("nobody there", failed(InternetOpenUrlA(i, "http://127.0.0.1:9033/", 0, 0, 0, 0) != 0, 12029));
-    check("https says that it is not here", failed(InternetOpenUrlA(i, "https://127.0.0.1/", 0, 0, 0, 0) != 0, 12157));
+    check("a server without TLS", failed(InternetOpenUrlA(i, "https://127.0.0.1:9032/", 0, 0, 0, 0) != 0, 12157));
     check("not an address", failed(InternetOpenUrlA(i, "nothing", 0, 0, 0, 0) != 0, 12005));
     InternetCloseHandle(i);
 
@@ -317,7 +317,7 @@ static void http(const char *host) {
     check("307: still POST", (h = request(c, "POST", "/307?y", 0, "data", 4, 0)) && !strncmp(all(h), "POST /echo?y ", 13) && strstr(text, "\r\n\r\ndata"));
     check("only if wanted", (h = request(c, 0, "/302", 0, 0, 0, NO_REDIRECT)) && word(h, STATUS) == 302 && InternetCloseHandle(h));
     check("in circles", failed(request(c, 0, "/loop", 0, 0, 0, 0) != 0, 12156));
-    check("to https", failed(request(c, 0, "/https", 0, 0, 0, 0) != 0, 12157));
+    check("to https, which nobody knows", failed(request(c, 0, "/https", 0, 0, 0, 0) != 0, 12045));
 
     check("a password is wanted", (h = request(c, 0, "/secret", 0, 0, 0, 0)) && word(h, STATUS) == 401);
     InternetSetOptionA(c, 28, "aladdin", 7);

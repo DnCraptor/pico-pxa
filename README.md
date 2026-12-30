@@ -5,14 +5,14 @@ the program's own code, ARM and Thumb of ARMv5TE, is translated to Thumb-2 as it
 native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
 (commctrl), command bars, a Pocket PC's shell (AYGSHELL), the icons and kinds of files, programs that start others,
 drawing, TrueType fonts, GAPI, sound, a program's own DLLs, exceptions that a program catches (`__try`, C++), files
-mapped into memory, and the network (Winsock, and wininet's HTTP and FTP, no https yet) through a Wi-Fi module.
+mapped into memory, and the network (Winsock, and wininet's HTTP, HTTPS and FTP) through a Wi-Fi module.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
 - `src/xlat`: the translator. `src/ce`: the PE loader and COREDLL, commctrl, AYGSHELL, wininet. `src/main.c`: the firmware
 
 Tests, on a PC (gcc-arm-none-eabi, newlib, qemu-user, qemu-system-arm, binutils-mingw-w64-x86-64; FatFs is in the submodule;
-for the network's modem also the Pico SDK at `PICO_SDK_PATH`, for its lwIP, and root on Linux, for `/dev/net/tun`: without that these tests are skipped):
+for the network's modem also the Pico SDK at `PICO_SDK_PATH`, for its lwIP, and root on Linux, for `/dev/net/tun`: without that these tests are skipped; its Mbed TLS is always needed):
 
 ```bash
 tests/run.sh
@@ -43,9 +43,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.80.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.80 to v1.81 for a small
-one, to v1.90 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.90.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.90 to v1.91 for a small
+one, to v2.00 for a large one or a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -98,7 +98,8 @@ The network comes from a module with Wi-Fi; which one, says **Network** in Win+F
 
 The module's speed is found by itself, and it remembers its Wi-Fi network. To join one, at the console: `wifi NAME PASSWORD` (in quotes if there is a space in it).
 `wifi` alone tells the state, `wifi /L` lists the networks around. Once online the clock is set, for the zone set in Win+F11. To try it, start `tests/net/services.py` on a
-computer of the same network (Python 3) and `run sock.exe ADDRESS` or `run inet.exe ADDRESS` with its address on the board.
+computer of the same network (Python 3) and `run sock.exe ADDRESS` or `run inet.exe ADDRESS` or `run tls.exe ADDRESS` with its address on the board.
+`run tls.exe https://...` shows what a server on the internet answers. Certificates of your own, in PEM, can be put into `\PXA\roots.pem`.
 
 While a computer is at the port, the same console is there too (CDC), where a command is `~C run bench.exe~`. With
 `-DFRANK_CONSOLE=uart` it is on the UART instead, on the PS/2 mouse's pins (GP0, GP1), whatever is in the USB port.
@@ -109,4 +110,6 @@ MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wc
 regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`; the small font (`src/ce/font_small.c`)
 is made from DejaVu Sans, see `LICENSES/dejavu.txt`. The TrueType engine (`src/ce/truetype.c`, `ttinterp.c`) is from murm386 too. The fonts in
 `src/ce/fonts` are Arimo, Cousine and Tinos with fewer characters, not under the MIT License but under the SIL Open Font
-License 1.1, see `LICENSES/OFL-1.1.txt`. The network through a ZiModem uses lwIP from the Pico SDK, see `LICENSES/lwip.txt`.
+License 1.1, see `LICENSES/OFL-1.1.txt`. The network through a ZiModem uses lwIP from the Pico SDK, see `LICENSES/lwip.txt`, and https
+uses its Mbed TLS under the Apache License 2.0, see `LICENSES/mbedtls.txt`. The certificate authorities (`src/net/roots.bin`) are made from Mozilla's list and
+under the Mozilla Public License 2.0, see `LICENSES/roots.txt`.
