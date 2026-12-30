@@ -4,13 +4,15 @@ Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulatin
 the program's own code, ARM and Thumb of ARMv5TE, is translated to Thumb-2 as it runs, and the API it calls is
 native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
 (commctrl), command bars, a Pocket PC's shell (AYGSHELL), the icons and kinds of files, programs that start others,
-drawing, TrueType fonts, GAPI, sound, a program's own DLLs, exceptions that a program catches (`__try`, C++), and files mapped into memory; no network yet.
+drawing, TrueType fonts, GAPI, sound, a program's own DLLs, exceptions that a program catches (`__try`, C++), files
+mapped into memory, and the network (Winsock) through a Wi-Fi module.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
 - `src/xlat`: the translator. `src/ce`: the PE loader and COREDLL, commctrl, AYGSHELL. `src/main.c`: the firmware
 
-Tests, on a PC (gcc-arm-none-eabi, newlib, qemu-user, qemu-system-arm, binutils-mingw-w64-x86-64; FatFs is in the submodule):
+Tests, on a PC (gcc-arm-none-eabi, newlib, qemu-user, qemu-system-arm, binutils-mingw-w64-x86-64; FatFs is in the submodule;
+for the network's modem also the Pico SDK at `PICO_SDK_PATH`, for its lwIP, and root on Linux, for `/dev/net/tun`: without that these tests are skipped):
 
 ```bash
 tests/run.sh
@@ -24,7 +26,8 @@ tests/run.sh exe program.exe
 
 The whole firmware (the build with `-DFRANK_CONSOLE=uart`) with all programs of `PXA`, on an emulated board, by rp2350-run of
 [picoem](https://github.com/DnCraptor/picoem). It looks at the screen too, on HDMI and on VGA, types, presses the pad and compares every
-sample of the sound, and has a keyboard, a mouse, a stick and a computer at the USB port. The PS/2 mouse needs the usual build, as the UART has its pins:
+sample of the sound, and has a keyboard, a mouse, a stick and a computer at the USB port, and
+models of the network's modules (`tests/net`). The PS/2 mouse needs the usual build, as the UART has its pins:
 
 ```bash
 tests/board.sh path/to/rp2350-run path/to/image-UART.uf2 path/to/image.uf2
@@ -59,7 +62,7 @@ The keys, as in murm386; they work while a program runs too, and it stands still
 | Keys | |
 |---|---|
 | Win+F10 | the SD card becomes a disk of the computer at the board's USB port, and back; the port is the computer's for that time |
-| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice, the USB port, smooth letters (`\PXA\config.ini`) |
+| Win+F11 | settings: the monitor, the programs' screen, the sound's output (a DAC, PWM or HDMI) and volume, the clocks of the RP2350 and the PSRAM, the arrow over GAPI games, the mice, the USB port, smooth letters, the network, the time zone (`\PXA\config.ini`) |
 | Win+F12 | devices: the card, the USB disk, a program to run or a `.cab` to install (or the end of the one that runs), a restart for new firmware |
 | Ctrl+Alt+Del | restart, also while a program runs |
 
@@ -81,6 +84,17 @@ the keyboard, connect the computer within half a minute, copy, and eject the dis
 program that stands still meanwhile; a USB keyboard is found again when it is plugged in. With **USB port: Computer** in Win+F11 the port is always the
 computer's, unless none comes in the first half a minute.
 
+The network comes from a module with Wi-Fi; which one, says **Network** in Win+F11:
+
+- **ZiModem at USB**: an ESP32 or ESP8266 with the [ZiModem](https://github.com/bozimmerman/Zimodem) firmware behind a USB serial adapter
+  (CH340, CP210x, FTDI, or CDC) in the board's USB port, as in murm386. The keyboard is then a PS/2 one (both at a USB hub is not tried yet);
+- **ESP-01S, GPIO 38-39** and the like: an ESP-01S or another ESP8266 or ESP32 with Espressif's AT firmware, wired to the board as in murr: the first pin to the module's
+  RX, the second to its TX, 3.3 V, ground, EN and RST to 3.3 V. 38-39 exist on an RP2350B only; 20-21 and 26-27 are taken from an NES pad, 0-1 from a PS/2 mouse, 22-23 are free.
+
+The module's speed is found by itself, and it remembers its Wi-Fi network. To join one, at the console: `wifi NAME PASSWORD` (in quotes if there is a space in it).
+`wifi` alone tells the state, `wifi /L` lists the networks around. Once online the clock is set, for the zone set in Win+F11. To try it, start `tests/net/services.py` on a
+computer of the same network (Python 3) and `run sock.exe ADDRESS` with its address on the board.
+
 While a computer is at the port, the same console is there too (CDC), where a command is `~C run bench.exe~`. With
 `-DFRANK_CONSOLE=uart` it is on the UART instead, on the PS/2 mouse's pins (GP0, GP1), whatever is in the USB port.
 `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only.
@@ -90,4 +104,4 @@ MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wc
 regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`; the small font (`src/ce/font_small.c`)
 is made from DejaVu Sans, see `LICENSES/dejavu.txt`. The TrueType engine (`src/ce/truetype.c`, `ttinterp.c`) is from murm386 too. The fonts in
 `src/ce/fonts` are Arimo, Cousine and Tinos with fewer characters, not under the MIT License but under the SIL Open Font
-License 1.1, see `LICENSES/OFL-1.1.txt`.
+License 1.1, see `LICENSES/OFL-1.1.txt`. The network through a ZiModem uses lwIP from the Pico SDK, see `LICENSES/lwip.txt`.

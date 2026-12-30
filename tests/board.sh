@@ -210,6 +210,9 @@ key Win+F11
 wait 50
 key Up
 key Up
+key Up
+key Up
+key Up
 key Right
 key Enter
 until a serial port
@@ -223,6 +226,21 @@ until the disk is empty
 console ~C ls~
 until OK ls
 E
+# The network: a module with Espressif's AT firmware at the pins, and one with ZiModem behind an adapter in the USB port
+# (net/*.py say what they are). Some of the adapter's packets are said twice.
+# net NAME MODEL CONFIG KEYS...: MODEL is started first, at a PORT of its own; CONFIG is the settings' "network"
+net() {
+    local d="$OUT/$1" port=$((10000 + $$ % 10000 * 2)) i k=("${@:4}")
+    rm -rf "$d"; mkdir -p "$d/PXA"; cp ../PXA/sock.exe "$d/PXA/"; printf 'network = %s\r\ntime_zone = 3\r\n' "$3" > "$d/PXA/config.ini"
+    python3 net/$2 tcp:$port > "$d/model" 2>&1 & local model=$!
+    for i in $(seq 100); do grep -q '^ready\|^no way' "$d/model" && break; sleep .1; done
+    if ! grep -q '^ready' "$d/model"; then echo "skip   $1  $(tail -1 "$d/model")"; kill $model 2> /dev/null; return; fi
+    { echo "until network: it is"; echo "console ~C run sock.exe $(sed -n 's/^ready //p' "$d/model") short~"; echo "until a name: ok"
+      [[ $3 != usb ]] || for i in 1 2 3 4; do echo "noise 1"; echo "wait 400"; done; echo "until OK run"; echo "console ~C wifi~"; echo "until OK wifi"; } > "$OUT/$1.in"
+    timeout 300 "$RUN" "$IMAGE" FLASH=16 PSRAM=8 "SD=$d" MS=40000 "SCRIPT=$OUT/$1.in" "${k[@]/PORT/$port}" > "$OUT/$1.txt" 2>&1
+    kill $model 2> /dev/null
+    if grep -aq '^exit code 0,' "$OUT/$1.txt" && [ "$(grep -ac ': ok' "$OUT/$1.txt")" = 44 ]; then echo "ok     $1  $(grep -a 'KB/s' "$OUT/$1.txt" | tr -d '\r')"; else echo "WRONG  $1: $OUT/$1.txt"; fi
+}
 SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && python3 picture.py \$OUT/\$1-2.png \$SCALE $COLOURS 150,95,30,12=K && grep -a 'exit code 0,' \$log"
 {
     echo "hdmi|$IMAGE|SCALE=2; $SEEN && grep -a 'late IRQs 0, FIFO found empty 0, resyncs 0' \$log|SCREEN=HDMI|KEYBOARD=1|PAD=1"
@@ -241,11 +259,16 @@ SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && pyth
         [ -z "$SECOND" ] || echo "serial|$SECOND|grep -a 'exit code 7,' \$log && grep -a 'ce-fixed.exe .*ce-moved.exe' \$log|KEYBOARD=1|USB=COMPUTER"
     fi
 } > "$OUT/list2"
-export -f one with; export RUN IMAGE OUT
+if "$RUN" 2>&1 | grep -q ' SERIAL='; then
+    echo "net-pins|esp.py 2.2|gpio38|SERIAL=38:PORT"; echo "net-pad|esp.py 1.7|gpio20|SERIAL=20:PORT|PAD=0"
+    echo "net-ch340|modem.py 4.0.4|usb|USB=CH340|USB_SERIAL=PORT"; echo "net-acm|modem.py 4.0.2|usb|USB=ACM|USB_SERIAL=PORT"
+fi > "$OUT/list3"
+export -f one with net; export RUN IMAGE OUT
 {
+    sed 's/^/net /' "$OUT/list3"
     sed 's/^/one /' "$OUT/list"
     sed 's/^/with /' "$OUT/list2"
 } | xargs -d '\n' -P "${JOBS:-$(nproc)}" -I {} bash -c '
     if [[ $0 == one* ]]; then read -r _ a b c d <<< "$0"; one "$a" "$b" "${c#-}" "${d//_/ }"
-    else IFS="|" read -r -a a <<< "${0#with }"; with "${a[@]}"; fi' {} | tee "$OUT/result"
+    else IFS="|" read -r -a a <<< "${0#* }"; ${0%% *} "${a[@]}"; fi' {} | tee "$OUT/result"
 exit "$(grep -c ^WRONG "$OUT/result")"

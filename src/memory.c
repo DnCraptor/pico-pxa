@@ -29,7 +29,7 @@
 #include "pe.h"
 
 #define PSRAM 0x11000000u
-#define POOL_BYTES (7936 * 1024)                /* of 8 MB: the tables take 175 KB, and murr's own heap wants 64 */
+#define POOL_BYTES (7872 * 1024)                /* of 8 MB: the tables take 230 KB, and murr's own heap wants 64 */
 extern const uint8_t __flash_binary_start[];
 static uint8_t pool[POOL_BYTES] __attribute__((section(".psram_bss.pool"), aligned(65536)));   /* the largest alignment is first */
 

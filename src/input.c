@@ -11,6 +11,7 @@
 
 #include "gwe.h"
 #include "input.h"
+#include "network.h"
 #include "screen.h"
 #include "usb.h"
 
@@ -217,9 +218,12 @@ void input_mouse(void) {
 #if defined(FRANK_HAS_PS2) && !FRANK_NO_PS2
 #include "ps2.h"
 
+bool murr_ps2_init(PIO pio, uint keyboard, uint mouse);
 bool murr_ps2_mouse_init_device(void);
 
+bool ps2_init(PIO pio, uint keyboard, uint mouse) { return murr_ps2_init(pio, keyboard, network_takes(mouse) ? keyboard : mouse); }     /* the same pin: no mouse */
 bool ps2_mouse_init_device(void) {
+    if (network_takes(FRANK_PS2_MOUSE_CLK)) return false;
     bool there = murr_ps2_mouse_init_device();
     printf("PS/2 mouse: %s\n", there ? "yes" : "no");
     return there;

@@ -16,7 +16,9 @@ int FlushInstructionCache(HANDLE, const void *, DWORD);
 void CacheRangeFlush(void *, DWORD, DWORD);
 int IsBadCodePtr(const void *), IsBadReadPtr(const void *, DWORD), IsBadWritePtr(void *, DWORD);
 void *LocalAlloc(DWORD, DWORD), *LocalFree(void *);
-DWORD LocalSize(void *), GetLastError(void);
+DWORD LocalSize(void *), GetLastError(void), TlsCall(DWORD, DWORD);
+void *TlsGetValue(DWORD);
+int TlsSetValue(DWORD, void *);
 void SetLastError(DWORD), free(void *);
 void *malloc(DWORD), *realloc(void *, DWORD);
 HANDLE LoadLibraryW(const WCHAR *), GetModuleHandleW(const WCHAR *);
@@ -106,6 +108,16 @@ static void blocks(void) {
     line(L"free inside a block", same && !realloc(&p->part[4], 100));
     free(q);
     line(L"LocalFree, once and once more", !LocalFree(p) && LocalFree(p) == p && !LocalFree(0));
+    /* Large ones, cut to a little: what is cut off is free. Together they would take 30 MB */
+    DWORD *some[60];
+    same = 1;
+    for (int i = 0; i < 60; i++) {
+        some[i] = malloc(500000);
+        if (some[i]) { some[i][0] = some[i][24] = i; some[i] = realloc(some[i], 100); }
+        same &= some[i] != 0;
+    }
+    for (int i = 0; i < 60; i++) { same &= some[i] && some[i][0] == (DWORD)i && some[i][24] == (DWORD)i; free(some[i]); }
+    line(L"realloc gives back", same);
 }
 
 /* ---- DLLs that are there for a few of their functions ---- */
@@ -142,11 +154,11 @@ static void others(void) {
     line(L"addresses", inet_addr("192.168.1.20") == 0x1401a8c0 && inet_addr("10.258") == 0x0201000a && inet_addr("0x7f.1") == 0x0100007f && inet_addr("1.2.3.256") == ~0u &&
          inet_addr("no.host") == ~0u && inet_addr("") == ~0u && inet_addr("255.255.255.255") == ~0u && !strcmp(inet_ntoa(0x1401a8c0), "192.168.1.20"));
     int (*WSAStartup)(DWORD, void *) = GetProcAddressW(s, L"WSAStartup"), (*WSAGetLastError)(void) = GetProcAddressW(s, L"WSAGetLastError");
-    DWORD (*socket)(int, int, int) = GetProcAddressW(s, L"socket");
-    void *(*gethostbyname)(const char *) = GetProcAddressW(s, L"gethostbyname");
+    DWORD (*socket)(int, int, int) = GetProcAddressW(s, L"socket"), one;
+    int (*closesocket)(DWORD) = GetProcAddressW(s, L"closesocket");
     DWORD data[101];
     data[100] = 0x55aa;
-    line(L"no network", WSAStartup(0x101, data) == 0 && (data[0] & 0xffff) == 0x101 && data[100] == 0x55aa && socket(2, 1, 0) == ~0u && WSAGetLastError() == 10050 && !gethostbyname("host"));
+    line(L"a socket", WSAStartup(0x101, data) == 0 && (data[0] & 0xffff) == 0x101 && data[100] == 0x55aa && (one = socket(2, 1, 0)) != ~0u && !closesocket(one) && closesocket(one) && WSAGetLastError() == 10038);
     void *(*alloc)(DWORD) = GetProcAddressW(o, L"CoTaskMemAlloc"), (*release)(void *) = GetProcAddressW(o, L"CoTaskMemFree");
     DWORD (*init)(void *, DWORD) = GetProcAddressW(o, L"CoInitializeEx"), (*create)(const void *, void *, DWORD, const void *, void **) = GetProcAddressW(o, L"CoCreateInstance");
     void *object = &value, *p = alloc(100);
@@ -157,11 +169,24 @@ static void others(void) {
     strings();
 }
 
+/* ---- the last error, which C's errno may be read around ---- */
+
+static void errors(void) {
+    const DWORD slot = TlsCall(0, 0);
+    TlsSetValue(slot, 0);
+    SetLastError(5);
+    int ok = !TlsGetValue(slot) && !GetLastError();
+    TlsSetValue(slot, (void *)7);
+    SetLastError(5);
+    line(L"TlsGetValue and the last error", ok && TlsGetValue(slot) == (void *)7 && GetLastError() == 5);
+}
+
 int WinMainCRTStartup(void) {
     written();
     pages();
     blocks();
     others();
+    errors();
     NKDbgPrintfW(L"%d wrong\r\n", bad);
     return bad;
 }

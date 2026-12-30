@@ -139,7 +139,7 @@ bool ce_plain(uint32_t fn);                     /* xlat_plain_hook: coredll_tab.
 
 /* A handle for something of another part, which `close` gets with the last CloseHandle or when the
  * program ends. 0: no more handles. */
-enum { CE_FILE = 16, CE_FIND, CE_MAPPING };
+enum { CE_FILE = 16, CE_FIND, CE_MAPPING, CE_SOCKET };
 uint32_t ce_handle_new(uint32_t kind, void *data, void (*close)(void *data));
 /* Or that of the kind's with this name (guest address, 0: none), if there is one: *old, and `data` is not needed. */
 uint32_t ce_handle_named(uint32_t kind, uint32_t name, void *data, void (*close)(void *data), bool *old);
@@ -186,6 +186,9 @@ void ce_registry_end(void);
 /* ---- time.c ---- */
 
 void ce_clock_set(const char *date, const char *time);  /* "Dec 29 2026", "01:23:45": __DATE__, __TIME__ */
+void ce_clock_utc(uint32_t seconds);            /* since 1970 */
+void ce_clock_late(uint32_t ms);                /* plat_ticks() stood still so long */
+extern int32_t ce_time_zone;                    /* hours east of Greenwich */
 uint32_t ce_to_fat(uint64_t filetime);          /* FAT's date and time, the year 1980 to 2107 */
 uint32_t ce_fat_time(void);                     /* now, for FatFs's get_fattime() */
 uint64_t ce_from_fat(uint32_t date_time);       /* a FILETIME */
@@ -199,6 +202,11 @@ void ce_wave_mix(uint32_t *frames, uint32_t n);
 extern volatile bool ce_wave_waits;             /* blocks have been played: SysTick has waves_wake() called */
 void waves_wake(void);                          /* from PendSV */
 void waves_end(void);
+
+/* ---- sock.c ---- */
+
+void ce_net_poll(void);                         /* net_poll(), and tells the program what it waits for; also from plat_paused() */
+void ce_sockets_end(void);
 
 /* ---- block.c ---- */
 

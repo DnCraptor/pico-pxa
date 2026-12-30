@@ -87,12 +87,14 @@ uint32_t ce_DefDlgProcW(uint32_t h, uint32_t message, uint32_t wparam, uint32_t 
 uint32_t ce_GetNextDlgGroupItem(uint32_t h, uint32_t c, uint32_t back);
 uint32_t ce_IsDialogMessageW(uint32_t h, uint32_t msg);
 
-/* wave.c, with threads */
+/* wave.c, sock.c, with threads */
 uint32_t ce_CreateThread(uint32_t security, uint32_t size, uint32_t fn, uint32_t arg, uint32_t flags, uint32_t id);
 uint32_t ce_CeSetThreadPriority(uint32_t h, uint32_t prio);
 uint32_t ce_CreateEventW(uint32_t security, uint32_t manual, uint32_t set, uint32_t name);
 uint32_t ce_EventModify(uint32_t h, uint32_t what);             /* 3: SetEvent */
 uint32_t ce_WaitForSingleObject(uint32_t h, uint32_t ms);
+uint32_t ce_WaitForMultipleObjects(uint32_t n, uint32_t handles, uint32_t all, uint32_t ms);
+void ce_Sleep(uint32_t ms);
 uint32_t ce_CloseHandle(uint32_t h);
 uint32_t ce_PostMessageW(uint32_t h, uint32_t message, uint32_t wparam, uint32_t lparam);
 uint32_t ce_PostThreadMessageW(uint32_t thread, uint32_t message, uint32_t wparam, uint32_t lparam);

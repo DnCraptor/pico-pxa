@@ -105,7 +105,8 @@ if(FRANK_CONSOLE STREQUAL "uart")
 endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/sound.c src/ui.c src/card.c src/usb.c
+set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/sound.c src/ui.c src/card.c src/usb.c src/usbserial.c src/serial.c src/network.c
+    src/net/net.c src/net/at.c src/net/esp.c src/net/modem.c src/net/stack.c
     src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/seh.c src/ce/file.c src/ce/map.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
     src/ce/control.c src/ce/button.c src/ce/edit.c src/ce/list.c src/ce/combo.c src/ce/scroll.c src/ce/caret.c src/ce/dialog.c src/ce/menu.c src/ce/filedlg.c
     src/ce/common.c src/ce/imagelist.c src/ce/icons.c src/ce/toolbar.c src/ce/header.c src/ce/listview.c src/ce/treeview.c src/ce/tabs.c src/ce/date.c
@@ -114,23 +115,33 @@ set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/
     src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
 set_source_files_properties(${SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
-target_include_directories(pico_pxa PRIVATE src/xlat src/ce ${FRANK_SDK_DIR})
+target_include_directories(pico_pxa PRIVATE src src/xlat src/ce src/net ${FRANK_SDK_DIR})
 
 # The dispatcher in SRAM; the tables that only a miss looks at in PSRAM.
 set_source_files_properties(src/xlat/xlat_rt.S PROPERTIES COMPILE_DEFINITIONS "XLAT_ASM_SECTION=.time_critical.xlat_rt")
 set(COLD "_COLD_BSS=__attribute__((section(\".psram_bss\")))")
 set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT${COLD}")
-set_source_files_properties(src/ce/coredll_tab.c src/ce/module.c src/ce/thread.c src/ce/registry.c src/ce/gdi.c src/ce/message.c src/ce/menu.c src/ce/filedlg.c src/ce/launch.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
+set_source_files_properties(src/ce/coredll_tab.c src/ce/module.c src/ce/thread.c src/ce/registry.c src/ce/gdi.c src/ce/message.c src/ce/menu.c src/ce/filedlg.c src/ce/launch.c src/ce/sock.c
+    src/net/net.c src/net/at.c src/net/esp.c src/net/modem.c src/net/stack.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 file(GLOB FONTS ${CMAKE_CURRENT_LIST_DIR}/src/ce/fonts/*.ttf)       # they get into fonts.c by .incbin
 set_source_files_properties(src/ce/fonts.c PROPERTIES OBJECT_DEPENDS "${FONTS}"
     COMPILE_DEFINITIONS "CE${COLD};CE_FONTS=\"${CMAKE_CURRENT_LIST_DIR}/src/ce/fonts/\"")
 set_source_files_properties(src/ce/coredll.c PROPERTIES COMPILE_DEFINITIONS "CE_SNPRINTF=__real_snprintf")
 
-target_link_libraries(pico_pxa frank_storage frank_video frank_input frank_audio hardware_exception)
+target_link_libraries(pico_pxa frank_storage frank_video frank_input frank_audio hardware_exception hardware_uart pico_rand)
 target_compile_definitions(pico_pxa PRIVATE PXA_VERSION="${FIRMWARE_VERSION}"
     FF_USE_CHMOD=1                  # f_utime() and f_chmod(): SetFileTime(), SetFileAttributes()
     FRANK_VIDEO_MAX_W=640           # the only mode here; the lines' buffers are for that
     FRANK_AUDIO_RING=1024 FRANK_AUDIO_DMA_FRAMES=128)       # src/sound.c
+# TCP/IP for a modem: src/net/stack.c. Its tables and memory in PSRAM, too.
+if(NOT TARGET pico_lwip_core)
+    message(FATAL_ERROR "The Pico SDK in ${PICO_SDK_PATH} has no lwIP. There: git submodule update --init lib/lwip")
+endif()
+target_link_libraries(pico_pxa pico_lwip_core pico_lwip_core4 pico_lwip_arch)
+foreach(LIBRARY pico_lwip_core pico_lwip_core4)
+    get_target_property(FILES ${LIBRARY} INTERFACE_SOURCES)
+    set_source_files_properties(${FILES} PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
+endforeach()
 if(FRANK_BOARD STREQUAL "M2")       # in the banner and the settings: src/board_name.h
     target_compile_definitions(pico_pxa PRIVATE FRANK_BOARD_IS_M2=1)
 endif()
@@ -147,11 +158,12 @@ endif()
 pico_set_program_version(pico_pxa ${FIRMWARE_VERSION})
 frank_firmware(pico_pxa NAME pico-pxa)
 if(NOT FRANK_USB_HOST STREQUAL "none")
-    target_link_options(pico_pxa PRIVATE -Wl,--wrap=frank_usb_poll)
+    target_include_directories(pico_pxa BEFORE PRIVATE src/tusb)        # its tusb_config.h, before murr's and the SDK's
+    target_link_options(pico_pxa PRIVATE -Wl,--wrap=frank_usb_poll
+        -Wl,--wrap=hcd_edpt_open -Wl,--wrap=hcd_edpt_xfer -Wl,--wrap=hcd_event_handler)         # src/usbserial.c
 endif()
 if(USB_BOTH)
     pico_enable_stdio_usb(pico_pxa 1)
-    target_include_directories(pico_pxa BEFORE PRIVATE src/tusb)        # its tusb_config.h, before murr's and the SDK's
     target_compile_definitions(pico_pxa PRIVATE PXA_USB_CONSOLE=${USB_CONSOLE})
     target_link_options(pico_pxa PRIVATE -Wl,--wrap=stdio_usb_init -Wl,--wrap=usbhid_init -Wl,--wrap=tuh_deinit)
     foreach(LIBRARY pico_stdio_usb pico_usb_reset)      # nothing is left of them where a host is linked: as if none were

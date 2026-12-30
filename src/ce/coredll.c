@@ -62,6 +62,7 @@ u32 ce_process_run(u32 lo, u32 hi, u32 show) {
     ce_stdio_end();
     ce_maps_end();
     ce_handles_close();
+    ce_sockets_end();
     ce_registry_end();
     memset(vast, 0, sizeof vast);
     return code;
@@ -89,7 +90,11 @@ u32 ce_TlsCall(u32 op, u32 slot) {             /* 0: allocate, 1: free */
     tls_used &= ~(1ull << slot);
     return 1;
 }
-u32 ce_TlsGetValue(u32 slot) { ce_last_error = slot < 64 ? 0 : ERROR_INVALID_PARAMETER; return slot < 64 ? ce_data->tls[slot] : 0; }
+u32 ce_TlsGetValue(u32 slot) {                  /* 0 may be a value: the error tells. With any other one the last error stays: errno may be read through here */
+    const u32 v = slot < 64 ? ce_data->tls[slot] : 0;
+    if (!v) ce_last_error = slot < 64 ? 0 : ERROR_INVALID_PARAMETER;
+    return v;
+}
 u32 ce_TlsSetValue(u32 slot, u32 v) { if (slot >= 64) return 0; ce_data->tls[slot] = v; return 1; }
 u32 ce_RegisterHotKey(u32 h, u32 id, u32 with, u32 vk) { (void)h; (void)id; (void)with; (void)vk; return 1; }  /* a Pocket PC's buttons are not here */
 u32 ce_UnregisterHotKey(u32 h, u32 id) { (void)h; (void)id; return 1; }
@@ -123,7 +128,10 @@ u32 ce_realloc(u32 p, u32 n) {
     if (!n) { ce_free(p); return 0; }
     u32 have = size_of(p);
     if (have == ~0u) return 0;
-    if (have >= n) return p;
+    if (have >= n) {
+        if (have - n >= 64) plat_shrink(G(void, p), n);         /* what is read from a socket is asked for in large blocks, and cut to what came */
+        return p;
+    }
     void *q = plat_alloc(n, 8);
     if (!q) return 0;
     ce_copy(q, G(void, p), have);
