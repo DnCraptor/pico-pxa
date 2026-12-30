@@ -1,5 +1,5 @@
 /*
- * pico-pxa: the firmware. A console, on the screen and on USB: "run PATH [arguments]"
+ * pico-pxa: the firmware. A console, on the screen and for a computer on USB: "run PATH [arguments]"
  * loads a Windows CE program from the SD card and runs it; the program's debug output is the
  * console's; if it has windows, the screen is the program's until it ends.
  * SPDX-License-Identifier: MIT
@@ -24,6 +24,7 @@
 #include "sound.h"
 #include "terminal.h"
 #include "ui.h"
+#include "usb.h"
 
 /* ---- the translator's memory: docs/ARCHITECTURE.md, section 7 ---- */
 
@@ -81,9 +82,11 @@ static bool rom_wanted(uint32_t pc) {
     return true;
 }
 
-/* A Win key while a program runs: the windows, over what it shows */
+/* The program stands still for a moment for the USB port; after a Win key for the windows, over what it shows */
 void plat_paused(void) {
     mpu_on(false);
+    usb_poll();
+    if (!ui_waits()) { mpu_on(true); return; }
     paused_at = plat_ticks();
     paused = true;
     sound_run(false);
@@ -168,21 +171,23 @@ static bool file_read(void *file, uint32_t off, void *to, uint32_t n) {
 }
 
 /* The program has core 0 to itself, and its loading may take seconds: a timer keeps the watchdog
- * quiet and looks at the keyboard and the mouse. Ctrl+Alt+Del needs the boot ROM. */
+ * quiet and looks at the keyboard and the mouse, except that murr's USB host is not for interrupts:
+ * see plat_paused(). Ctrl+Alt+Del needs the boot ROM. */
 static bool alive(repeating_timer_t *t) {
     (void)t;
     frank_watchdog_feed();
     frank_crumb_tick();
-#if !FRANK_USB_HOST                             /* murr's USB host is not for interrupts: src/input.c */
-    uint32_t mpu = mpu_hw->ctrl;
-    mpu_hw->ctrl = 0;
-    __dsb();
-    __isb();
-    ui_poll_running();
-    mpu_hw->ctrl = mpu;
-    __dsb();
-    __isb();
-#endif
+    if (!usb_busy()) {
+        uint32_t mpu = mpu_hw->ctrl;
+        mpu_hw->ctrl = 0;
+        __dsb();
+        __isb();
+        ui_poll_running();
+        mpu_hw->ctrl = mpu;
+        __dsb();
+        __isb();
+        if (usb_poll_due()) ce_pause();
+    }
     return true;
 }
 

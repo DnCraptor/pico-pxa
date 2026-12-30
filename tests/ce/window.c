@@ -195,7 +195,7 @@ static void messages(void) {
     PostMessageW(h, WM_USER, 1, 2);
     PostMessageW(h, WM_USER, 3, 4);
     line(L"posted ones wait", noted == 0 && PeekMessageW(&m, 0, 0, 0, 0) && m.wParam == 1 && PeekMessageW(&m, 0, 0, 0, 1) && m.wParam == 1);
-    line(L"in their order", PeekMessageW(&m, 0, 0, 0, 1) && m.wParam == 3 && m.lParam == 4 && !PeekMessageW(&m, 0, 0, 0, 1));
+    line(L"in their order", PeekMessageW(&m, 0, 0, 0, 1) && m.wParam == 3 && m.lParam == 4 && !PeekMessageW(&m, 0, WM_USER, WM_USER, 1));
     line(L"a sent one is a call", SendMessageW(h, WM_USER + 1, 20, 2) == 42 && noted == 1);
     HANDLE t = CreateThread(0, 0, other, h, 0, 0);
     while (GetMessageW(&m, 0, 0, 0) > 0 && m.message != WM_USER + 4) DispatchMessageW(&m);

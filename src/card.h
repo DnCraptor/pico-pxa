@@ -15,7 +15,7 @@ extern const char *card_folder;
 
 bool card_mount(void);
 void card_eject(void);
-bool card_can_be_disk(void);            /* the USB port is this image's console, so it can be a disk too */
+bool card_can_be_disk(void);            /* a computer may be at the USB port */
 bool card_to_computer(void);
 void card_take_back(void);
 bool card_has_computer(void);           /* a computer has set the device up */

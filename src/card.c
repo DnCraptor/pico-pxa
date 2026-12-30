@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * The disk for the computer is a third function of the USB console's device: a card reader, empty
- * until card_to_computer(). TinyUSB runs in an interrupt (the SDK's stdio_usb), so its callbacks
+ * until card_to_computer(), which takes the USB port for it if need be (usb.c). TinyUSB runs in an interrupt (the SDK's stdio_usb), so its callbacks
  * only note what is wanted; card_poll() reads and writes the card, from the main loop.
  */
 #include <stdio.h>
@@ -14,6 +14,7 @@
 
 #include "card.h"
 #include "ce.h"
+#include "usb.h"
 
 #include "ff.h"
 #include "diskio.h"
@@ -71,9 +72,10 @@ bool card_to_computer(void) {
     changed = true;
     card_state = CARD_AT_COMPUTER;
     offered = true;
-    replugged = false;
     silent_since = time_us_32();
-    if (!tud_ready()) replug();                 /* its port is off or asleep */
+    replugged = usb_role() != USB_FOR_COMPUTER;
+    if (replugged) usb_be(USB_FOR_COMPUTER, false);
+    else if (!tud_ready()) replug();            /* its port is off or asleep */
     return true;
 }
 void card_take_back(void) {
@@ -89,8 +91,10 @@ bool card_poll(void) {
         bool ok = offered && (work.write ? disk_write(0, work.data, work.lba, work.bytes / 512)
                                          : disk_read(0, work.data, work.lba, work.bytes / 512)) == RES_OK;
         work_waits = false;
-        tud_msc_async_io_done(ok ? (int32_t)work.bytes : TUD_MSC_RET_ERROR, false);
-        stdio_flush();                          /* it runs TinyUSB's task, with stdio_usb's lock */
+        if (usb_role() == USB_FOR_COMPUTER) {   /* still */
+            tud_msc_async_io_done(ok ? (int32_t)work.bytes : TUD_MSC_RET_ERROR, false);
+            stdio_flush();                      /* it runs TinyUSB's task, with stdio_usb's lock */
+        }
     }
     if (ejected) {
         ejected = false;

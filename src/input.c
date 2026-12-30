@@ -2,8 +2,7 @@
  * pico-pxa: the keyboard and the mouse for a program with windows.
  * SPDX-License-Identifier: MIT
  *
- * From PS/2 all this runs in a timer's interrupt (main.c); murr's USB host is not for interrupts:
- * there the program's own calls for messages look at it.
+ * All this runs in a timer's interrupt (main.c).
  */
 #include <stdio.h>
 
@@ -13,7 +12,7 @@
 #include "gwe.h"
 #include "input.h"
 #include "screen.h"
-#include "ui.h"
+#include "usb.h"
 
 bool input_nes_mouse, input_numpad_mouse;
 uint32_t input_mouse_speed = 4;
@@ -41,7 +40,9 @@ static void set(uint32_t *bits, uint8_t hid, bool on) {
 }
 static bool has(const uint32_t *bits, uint8_t hid) { return bits[hid / 32] >> hid % 32 & 1; }
 
-#if FRANK_USB_HOST
+const uint32_t plat_input_wait = ~0u;
+void plat_input_poll(void) { }
+
 /* A USB keyboard does not repeat a held key, one at PS/2 does */
 static struct { uint8_t hid; uint32_t due; } held;
 static void repeat(void) {
@@ -50,28 +51,9 @@ static void repeat(void) {
     ce_input_key(key_of(held.hid), true);
 }
 static void hold(uint8_t hid, bool down) {
-    if (!down) { if (held.hid == hid) held.hid = 0; }
-    else if (held.hid == hid) held.hid = 0;     /* it does itself */
-    else { held.hid = hid; held.due = plat_ticks() + 500; }
+    if (down && held.hid != hid && usb_key_held(hid)) { held.hid = hid; held.due = plat_ticks() + 500; }
+    else if (down || held.hid == hid) held.hid = 0;
 }
-static void hold_none(void) { held.hid = 0; }
-
-enum { EVERY = 8, MOUSE_SLOWER = 3 };           /* ms; such mice are at 800 dots per inch and more */
-const uint32_t plat_input_wait = EVERY;
-void plat_input_poll(void) {
-    static uint32_t last;
-    if (plat_ticks() - last < EVERY) return;
-    last = plat_ticks();
-    ui_poll_running();
-    if (screen_on()) repeat();
-}
-#else
-#define hold(hid, down) ((void)0)
-#define hold_none() ((void)0)
-enum { MOUSE_SLOWER = 1 };
-const uint32_t plat_input_wait = ~0u;
-void plat_input_poll(void) { }
-#endif
 
 /* ---- a pad as keys: those of GXGetDefaultKeys (src/ce/gx.c) ---- */
 
@@ -194,7 +176,7 @@ void input_pause(void) {
     for (uint32_t i = 0; i < count_of(its); i++) its[i] = 0;
     as_mouse = as_key = buttons = emulated = 0;
     numlock_held = false;
-    hold_none();
+    held.hid = 0;
 }
 void input_not_its(uint8_t hid, bool down) { set(not_its, hid, down); }
 void input_resume(void) {
@@ -219,11 +201,13 @@ void input_mouse(void) {
     bool news = frank_input_mouse(&dx, &dy, &wheel, &now);
     if (!screen_on()) return;
     if (news) {
+        int slower = usb_mouse() ? 3 : 1;       /* such mice are at 800 dots per inch and more */
         buttons = now;
-        dx = scaled(&left.x, dx, MOUSE_SLOWER);
-        dy = scaled(&left.y, -dy, MOUSE_SLOWER);        /* murr has it upwards */
+        dx = scaled(&left.x, dx, slower);
+        dy = scaled(&left.y, -dy, slower);      /* murr has it upwards */
         ce_input_mouse(dx, dy, wheel, buttons | emulated);
     }
+    repeat();
     emulate();
     pad();
 }

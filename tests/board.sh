@@ -1,9 +1,9 @@
 #!/bin/bash
 # pico-pxa: the firmware itself, with the programs of ../PXA, on an emulated board: RP2350, 16 MB of flash, 8 MB of
-# PSRAM, an SD card; then with a monitor, a keyboard, a pad, a DAC. The emulator is rp2350-run of
-# https://github.com/DnCraptor/picoem.
+# PSRAM, an SD card; then with a monitor, a keyboard, a pad, a DAC, and with a keyboard, a mouse, a stick or a computer in the
+# USB port, if the emulator has one. That is rp2350-run of https://github.com/DnCraptor/picoem.
 #   tests/board.sh RUNNER IMAGE [SECOND]     IMAGE: the build whose console is the UART, .uf2, .elf or .bin
-#                                            SECOND: the other build, for the mouse, which has the UART's pins
+#                                            SECOND: the usual build, for the PS/2 mouse, which has the UART's pins
 # Says what is not as it must be, and where the whole output is; the exit code is the number of such programs.
 # SPDX-License-Identifier: MIT
 [ -x "$1" ] && [ -f "$2" ] || { sed -n 's/^#   //p' "$0"; exit 2; }
@@ -35,6 +35,9 @@ AV=-1073741819; ILLEGAL=-1073741795                     # an access violation, a
 # What a user sees and hears: window.exe with three pictures; wave.exe; window.exe with a mouse; dialog.exe with keys (its
 # list, its menu, a message box, back) and with a mouse (a combo box comes down, its third line is taken); common.exe with keys
 # (a list view, the property sheet from the menu, back) and as a Pocket PC with a mouse (the tab of the tree, its cross).
+# At the USB port: a keyboard types in window.exe, Win+F10 gives the port to a computer, which writes a block of the card and
+# ejects it, and the keyboard types on; a mouse draws; a program runs from a stick; the setting "USB port: Computer" gives a
+# computer the console and the card.
 # with NAME IMAGE CHECK KEYS...: the script is $OUT/NAME.in, and CHECK is run after it
 with() {
     local log="$OUT/$1.txt"
@@ -162,6 +165,61 @@ click
 wait 200
 picture $OUT/pocket.png
 E
+cat > "$OUT/usb.in" << E
+until USB keyboard connected
+wait 200
+type run window.exe\\r
+until wrong
+wait 200
+key Win+F10
+wait 100
+picture $OUT/usb-1.png
+plug computer
+until a disk of
+disk write 500000 $OUT/block
+disk read 500000 1 $OUT/block.back
+disk eject
+wait 200
+plug keyboard
+until USB keyboard connected
+wait 100
+type mmmmmmmmmmmmmmmmmmmm
+wait 100
+picture $OUT/usb-2.png
+key Esc
+until OK run
+E
+yes 'a block of the card' | head -c 512 > "$OUT/block"
+# (three times the way: src/input.c takes a USB mouse for one with more dots to the inch)
+awk '$1 == "mouse" { $2 *= 3; $3 *= 3; print; print "wait 100"; next } { sub("mouse.png", "usbmouse.png"); print }' "$OUT/mouse.in" > "$OUT/usbmouse.in"
+mkdir -p "$OUT/stick"; cp ../PXA/ce-fixed.exe "$OUT/stick/"
+cat > "$OUT/stick.in" << E
+until 1: mounted
+console ~C run 1:/ce-fixed.exe~
+until OK run
+unplug
+until 1: gone
+console ~C ls 1:/~
+until OK ls
+E
+cat > "$OUT/serial.in" << E
+wait 4700
+key Win+F11
+wait 50
+key Up
+key Right
+key Enter
+until a serial port
+wait 100
+console ~C run ce-fixed.exe~
+until OK run
+key Win+F10
+until a disk of
+key Esc
+until the disk is empty
+console ~C ls~
+until OK ls
+E
 SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && python3 picture.py \$OUT/\$1-2.png \$SCALE $COLOURS 150,95,30,12=K && grep -a 'exit code 0,' \$log"
 {
     echo "hdmi|$IMAGE|SCALE=2; $SEEN && grep -a 'late IRQs 0, FIFO found empty 0, resyncs 0' \$log|SCREEN=HDMI|KEYBOARD=1|PAD=1"
@@ -173,6 +231,12 @@ SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && pyth
     [ -z "$SECOND" ] || echo "mouse|$SECOND|python3 picture.py \$OUT/mouse.png 2 $COLOURS 150,158,1,5=R 150,130=W|SCREEN=HDMI|KEYBOARD=1|MOUSE=1"
     [ -z "$SECOND" ] || echo "choose|$SECOND|python3 picture.py \$OUT/choose-1.png 2 215,180,2,2=K && python3 picture.py \$OUT/choose-2.png 2 217,119,6,12=B|SCREEN=HDMI|KEYBOARD=1|MOUSE=1"
     [ -z "$SECOND" ] || echo "pocket|$SECOND|python3 picture.py \$OUT/pocket.png 2 45,53,20,2=B 90,60,4,4=W 150,10,8,8=B|SCREEN=HDMI|KEYBOARD=1|MOUSE=1"
+    if "$RUN" 2>&1 | grep -q ' USB='; then
+        echo "usb|$IMAGE|python3 picture.py \$OUT/usb-1.png 2 80,100,2,2=B && python3 picture.py \$OUT/usb-2.png 2 $COLOURS 150,95,30,12=K && cmp \$OUT/block \$OUT/block.back && grep -a 'exit code 0,' \$log|SCREEN=HDMI|USB=KEYBOARD"
+        echo "usbmouse|$IMAGE|python3 picture.py \$OUT/usbmouse.png 2 $COLOURS 150,158,1,5=R 150,130=W|SCREEN=HDMI|KEYBOARD=1|USB=MOUSE"
+        echo "stick|$IMAGE|grep -a 'exit code 7,' \$log && grep -a 'cannot read' \$log|USB=STICK|STICK=$OUT/stick"
+        [ -z "$SECOND" ] || echo "serial|$SECOND|grep -a 'exit code 7,' \$log && grep -a 'ce-fixed.exe .*ce-moved.exe' \$log|KEYBOARD=1|USB=COMPUTER"
+    fi
 } > "$OUT/list2"
 export -f one with; export RUN IMAGE OUT
 {

@@ -18,10 +18,10 @@ bool ui_key(const frank_key_t *key);
 void ui_poll(void);
 /* A program chosen in the devices' window, as "run" takes it; NULL: none. */
 const char *ui_program(void);
-/* While a program has core 0, from a timer's interrupt or, with a USB host, from the program's
- * calls for messages: the keys and the mouse go to it; Ctrl+Alt+Del restarts, and a Win key stops
- * the program for ui_over_program(). */
+/* While a program has core 0, from a timer's interrupt: the keys and the mouse go to it;
+ * Ctrl+Alt+Del restarts, and a Win key stops the program for ui_over_program(). */
 void ui_poll_running(void);
+bool ui_waits(void);                    /* such a key was pressed */
 /* The program stands still: the window that is wanted, until it is closed. true: end the program. */
 bool ui_over_program(void);
 

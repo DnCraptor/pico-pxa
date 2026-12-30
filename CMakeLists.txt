@@ -49,6 +49,18 @@ else()
 endif()
 set(PXA_VIDEO_OUT ${VIDEO_DEFAULT} CACHE STRING "Video output: auto, hdmi or vga")
 set(FRANK_VIDEO_OUT ${PXA_VIDEO_OUT} CACHE STRING "" FORCE)
+# One image for both uses of a USB port that can be a host: src/usb.c has it in either role. murr knows
+# one role an image; so to it the port is a host, and the console, unless it is the UART, none.
+set(USB_BOTH OFF)
+set(USB_CONSOLE 0)
+if(FRANK_BOARD_USB_NATIVE STREQUAL "host" AND FRANK_USB_HOST MATCHES "^(none|native)$")
+    set(USB_BOTH ON)
+    set(FRANK_USB_HOST native)
+    if(FRANK_CONSOLE STREQUAL "usb")
+        set(FRANK_CONSOLE none)
+        set(USB_CONSOLE 1)
+    endif()
+endif()
 if(NOT FRANK_USB_HOST STREQUAL "none")
     set(FRANK_USB_MSC ON)           # a USB stick is FatFs's 1:/
 endif()
@@ -89,11 +101,11 @@ if(FRANK_BOARD STREQUAL "OP")
 endif()
 set(BUILD_NAME "${BOARD_PREFIX}p2p-PXA-${CPU_SPEED}MHz-${VOLTAGE}V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
 if(FRANK_CONSOLE STREQUAL "uart")
-    string(APPEND BUILD_NAME "-UART")   # the USB port is for a keyboard then
+    string(APPEND BUILD_NAME "-UART")   # on M2 its pins are the PS/2 mouse's
 endif()
 message(STATUS "Build name: ${BUILD_NAME}")
 
-set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/sound.c src/ui.c src/card.c
+set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/sound.c src/ui.c src/card.c src/usb.c
     src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/file.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
     src/ce/control.c src/ce/button.c src/ce/edit.c src/ce/list.c src/ce/combo.c src/ce/scroll.c src/ce/caret.c src/ce/dialog.c src/ce/menu.c src/ce/filedlg.c
     src/ce/common.c src/ce/imagelist.c src/ce/icons.c src/ce/toolbar.c src/ce/header.c src/ce/listview.c src/ce/treeview.c src/ce/tabs.c src/ce/date.c
@@ -119,17 +131,30 @@ if(FRANK_BOARD STREQUAL "M2")       # in the banner and the settings: src/board_
     target_compile_definitions(pico_pxa PRIVATE FRANK_BOARD_IS_M2=1)
 endif()
 set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
-    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/board_name.h")
+    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/murr_init.h")
 set_source_files_properties(${FRANK_SDK_DIR}/drivers/input/ps2/ps2.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/ps2_mouse.h")
 set_source_files_properties(${FRANK_SDK_DIR}/drivers/audio/frank_audio.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/pwm_sound.h")
-if(FRANK_CONSOLE STREQUAL "usb" AND FRANK_USB_HOST STREQUAL "none")     # Win+F10: src/card.c
+if(USB_BOTH OR (FRANK_CONSOLE STREQUAL "usb" AND FRANK_USB_HOST STREQUAL "none"))   # Win+F10: src/card.c
     target_compile_definitions(pico_pxa PRIVATE PXA_USB_DISK=1 CFG_TUD_MSC=1 CFG_TUD_MSC_EP_BUFSIZE=4096)
     target_link_options(pico_pxa PRIVATE -Wl,--wrap=tud_descriptor_configuration_cb)
 endif()
 pico_set_program_version(pico_pxa ${FIRMWARE_VERSION})
 frank_firmware(pico_pxa NAME pico-pxa)
+if(NOT FRANK_USB_HOST STREQUAL "none")
+    target_link_options(pico_pxa PRIVATE -Wl,--wrap=frank_usb_poll)
+endif()
+if(USB_BOTH)
+    pico_enable_stdio_usb(pico_pxa 1)
+    target_include_directories(pico_pxa BEFORE PRIVATE src/tusb)        # its tusb_config.h, before murr's and the SDK's
+    target_compile_definitions(pico_pxa PRIVATE PXA_USB_CONSOLE=${USB_CONSOLE})
+    target_link_options(pico_pxa PRIVATE -Wl,--wrap=stdio_usb_init -Wl,--wrap=usbhid_init -Wl,--wrap=tuh_deinit)
+    foreach(LIBRARY pico_stdio_usb pico_usb_reset)      # nothing is left of them where a host is linked: as if none were
+        get_target_property(FILES ${LIBRARY} INTERFACE_SOURCES)
+        set_source_files_properties(${FILES} PROPERTIES COMPILE_OPTIONS "-ULIB_TINYUSB_HOST;-ULIB_TINYUSB_DEVICE")
+    endforeach()
+endif()
 
 # The finished image: bin/Release/<name>.uf2
 set(OUTPUT_DIR ${CMAKE_CURRENT_LIST_DIR}/bin/${CMAKE_BUILD_TYPE})
