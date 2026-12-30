@@ -18,18 +18,15 @@ typedef uint32_t u32;
 static struct { u32 *tls; u32 sys[32]; u32 rest[223]; } kdata;
 ce_thread_data_t *ce_data;
 static uint64_t tls_used;
-static ce_module_t exe;
-static WCHAR exe_path[128], command_line[128];
+static WCHAR command_line[128];
 
-enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122, ERROR_MOD_NOT_FOUND = 126, ERROR_PROC_NOT_FOUND = 127 };
+enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122 };
 
 u32 ce_wide_length(const WCHAR *s) { u32 n = 0; while (s[n]) n++; return n; }
 #define wlen ce_wide_length
 static void wcopy(WCHAR *to, const WCHAR *s, u32 cap) { u32 i = 0; while (s && s[i] && i + 1 < cap) { to[i] = s[i]; i++; } to[i] = 0; }
 
-void ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdline) {
-    exe = *m;
-    wcopy(exe_path, path, 128);
+ce_error_t ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdline) {
     wcopy(command_line, cmdline, 128);
     tls_used = 0xf;                             /* the first four are the system's */
     ce_exe_stack = m->stack;
@@ -38,6 +35,7 @@ void ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdli
     ce_registry_init();
     xlat_kdata = (u32)(uintptr_t)&kdata;
     xlat_kernel_hook = ce_kernel_call;
+    return ce_modules_init(m, path);
 }
 
 void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
@@ -47,8 +45,9 @@ void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
 }
 
 u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
-    u32 args[4] = { exe.base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
-    u32 code = ce_threads_run(exe.entry, lo, hi, args);
+    const ce_module_t *exe = ce_module_of(0);
+    u32 args[4] = { exe->base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
+    u32 code = ce_threads_run(exe->entry, lo, hi, args);
     gwe_end();
     waves_end();
     ce_stdio_end();
@@ -59,29 +58,6 @@ u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
 
 u32 ce_GetLastError(void) { return ce_last_error; }
 void ce_SetLastError(u32 e) { ce_last_error = e; }
-const ce_module_t *ce_module_of(u32 h) { return !h || h == exe.base ? &exe : NULL; }
-/* Of DLLs only those that are native code here: a program's own ones are for later */
-u32 ce_GetModuleHandleW(u32 name) {
-    u32 h = name ? ce_native_dll(G(const WCHAR, name)) : exe.base;
-    if (!h) ce_last_error = ERROR_MOD_NOT_FOUND;
-    return h;
-}
-u32 ce_LoadLibraryW(u32 name) { return name ? ce_GetModuleHandleW(name) : 0; }
-u32 ce_LoadLibraryExW(u32 name, u32 file, u32 flags) { (void)file; (void)flags; return ce_LoadLibraryW(name); }
-u32 ce_FreeLibrary(u32 h) { (void)h; return 1; }
-u32 ce_DisableThreadLibraryCalls(u32 h) { (void)h; return 1; }
-static u32 proc_address(u32 module, u32 ordinal, const char *name) {
-    const ce_module_t *m = module ? ce_module_of(module) : NULL;
-    u32 fn = m ? ce_export(m, ordinal, name) : ce_native_proc(module, ordinal, name);
-    if (!fn) ce_last_error = ERROR_PROC_NOT_FOUND;
-    return fn;
-}
-u32 ce_GetProcAddressW(u32 module, u32 name) {  /* CE's takes a wide name, or an ordinal */
-    char s[96];
-    if (!(name >> 16)) return proc_address(module, name, NULL);
-    return ce_to_utf8(s, sizeof s, G(const WCHAR, name)) == ~0u ? 0 : proc_address(module, 0, s);
-}
-u32 ce_GetProcAddressA(u32 module, u32 name) { return name >> 16 ? proc_address(module, 0, G(const char, name)) : proc_address(module, name, NULL); }
 u32 ce_ReadProcessMemory(u32 process, u32 from, u32 to, u32 n, u32 done) { (void)process; ce_copy(G(void, to), G(void, from), n); if (done) *G(u32, done) = n; return 1; }
 u32 ce_WriteProcessMemory(u32 process, u32 to, u32 from, u32 n, u32 done) { return ce_ReadProcessMemory(process, from, to, n, done); }
 u32 ce_GetOwnerProcess(void) { return kdata.sys[2]; }
@@ -89,12 +65,6 @@ u32 ce_GetCallerProcess(void) { return kdata.sys[2]; }
 /* MFC adds (this + 1) << 25, the process's slot, to its functions' addresses. There are no slots */
 u32 ce_GetProcessIndexFromID(u32 id) { (void)id; return ~0u; }
 void ce_SystemIdleTimerReset(void) { }
-u32 ce_GetModuleFileNameW(u32 module, u32 to, u32 cap) {
-    if (module && module != exe.base) { ce_last_error = ERROR_MOD_NOT_FOUND; return 0; }
-    if (!cap) return 0;
-    wcopy(G(WCHAR, to), exe_path, cap);
-    return wlen(G(WCHAR, to));
-}
 u32 ce_GetCommandLineW(void) { return (u32)(uintptr_t)command_line; }
 
 u32 ce_TlsCall(u32 op, u32 slot) {             /* 0: allocate, 1: free */
@@ -121,13 +91,12 @@ u32 ce_CreateProcessW(u32 name) {
 u32 ce_ShellExecuteEx(u32 info) { u32 *i = G(u32, info); i[8] = 2; return ce_CreateProcessW(i[4]); }           /* hInstApp: SE_ERR_FNF */
 u32 ce_RegisterHotKey(u32 h, u32 id, u32 with, u32 vk) { (void)h; (void)id; (void)with; (void)vk; return 1; }  /* a Pocket PC's buttons are not here */
 u32 ce_UnregisterHotKey(u32 h, u32 id) { (void)h; (void)id; return 1; }
-void ce_TerminateProcess(u32 process, u32 code);
 /* Nobody catches it: a program's handlers are not called yet */
 void ce_RaiseException(u32 code) {
     char s[48];
     ce_format(s, sizeof s, false, "[ce] exception %x\n", false, &code);
     plat_debug(s);
-    ce_TerminateProcess(0, code);
+    xlat_exit(code);
 }
 void ce__CxxThrowException(void) { ce_RaiseException(0xe06d7363); }
 u32 ce_FlushInstructionCache(u32 process, u32 p, u32 n) { (void)process; (void)p; (void)n; xlat_flush(); return 1; }
@@ -333,6 +302,10 @@ u32 ce_to_utf16(WCHAR *to, u32 cap, const char *s) {
 
 /* UTF-8, else Latin-1: the other code pages' tables come with the fonts (WINN has them). */
 enum { CP_UTF8 = 65001 };
+u32 ce_GetACP(void) { return 1252; }
+u32 ce_GetOEMCP(void) { return 437; }
+u32 ce_IsDBCSLeadByte(u32 c) { (void)c; return 0; }
+u32 ce_IsDBCSLeadByteEx(u32 cp, u32 c) { (void)cp; (void)c; return 0; }
 static u32 converted(u32 n, u32 cap) { if (!cap || n <= cap) return n; ce_last_error = ERROR_INSUFFICIENT_BUFFER; return 0; }
 u32 ce_MultiByteToWideChar(u32 cp, u32 flags, u32 s, int n, u32 to, int cap) {
     const uint8_t *p = G(uint8_t, s);
@@ -456,12 +429,17 @@ static u32 __attribute__((naked, noinline)) aligned(void *a, const void *b, int 
     (void)a; (void)b; (void)c; (void)fn;
     __asm__("push {r4, lr}\n\tmov r4, sp\n\tbic ip, r4, #7\n\tmov sp, ip\n\tblx r3\n\tmov sp, r4\n\tpop {r4, pc}");
 }
-typedef struct { char out[48]; char spec[8]; } real_t;
+typedef struct { char out[80]; char spec[8]; } real_t;
+#ifdef CE_SNPRINTF                              /* the C library's: the Pico SDK's own stops after 9 digits */
+int CE_SNPRINTF(char *to, size_t n, const char *fmt, ...);
+#else
+#define CE_SNPRINTF snprintf
+#endif
 static u32 real_text(void *r, const void *v, int prec) {
     real_t *t = r;
     double d;
     memcpy(&d, v, sizeof d);
-    return (u32)snprintf(t->out, sizeof t->out, t->spec, prec, d);
+    return (u32)CE_SNPRINTF(t->out, sizeof t->out, t->spec, prec, d);
 }
 
 int ce_format(void *to, u32 cap, bool to_wide, const void *fmt, bool fmt_wide, const u32 *a) {
@@ -543,7 +521,7 @@ int ce_format(void *to, u32 cap, bool to_wide, const void *fmt, bool fmt_wide, c
             memcpy(real.spec, "%.*f", 5);
             real.spec[3] = (char)c;
             if (v.d < 0) { sign = '-'; v.d = -v.d; } else sign = plus ? '+' : space ? ' ' : 0;
-            if (prec > 16) prec = 16;
+            if (prec > 40) prec = 40;
             if (c == 'f' && v.d >= 1e28) real.spec[3] = 'e';
             len = aligned(&real, &v, prec < 0 ? 6 : prec, real_text);
             break;
@@ -760,6 +738,7 @@ u32 ce___dtos(f64_t a) { return of_f((float)a.d); }
 MATH(sqrt) MATH(sin) MATH(cos) MATH(tan) MATH(asin) MATH(acos) MATH(atan) MATH(sinh) MATH(cosh) MATH(tanh)
 MATH(exp) MATH(log) MATH(log10) MATH(floor) MATH(ceil) MATH(fabs)
 uint64_t ce_pow(f64_t a, f64_t b) { return of_d(pow(a.d, b.d)); }
+uint64_t ce__hypot(f64_t a, f64_t b) { return of_d(hypot(a.d, b.d)); }
 uint64_t ce_atan2(f64_t a, f64_t b) { return of_d(atan2(a.d, b.d)); }
 uint64_t ce_fmod(f64_t a, f64_t b) { return of_d(fmod(a.d, b.d)); }
 uint64_t ce_ldexp(f64_t a, int n) { return of_d(ldexp(a.d, n)); }

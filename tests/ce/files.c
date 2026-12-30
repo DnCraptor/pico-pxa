@@ -68,6 +68,9 @@ int ungetc(int, FILE *);
 int fseek(FILE *, int, int);
 int ftell(FILE *);
 int feof(FILE *);
+FILE *_wfdopen(HANDLE, const WCHAR *);
+int _setmode(FILE *, int);
+double _hypot(double, double);
 int sscanf(const char *, const char *, ...);
 int swscanf(const WCHAR *, const WCHAR *, ...);
 int _snprintf(char *, unsigned, const char *, ...);
@@ -195,6 +198,11 @@ static void streams(void) {
     fclose(s);
     s = _wfopen(DIR L"\\text.txt", L"a+");
     check("append", s && fputws(L"\nend", s) >= 0 && !fseek(s, 30, 0) && fgetws((WCHAR *)line, 20, s) && !wcscmp((WCHAR *)line, L"z\n") && fgetc(s) == 'e' && !fclose(s));
+    HANDLE h = CreateFileW(DIR L"\\text.txt", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    SetFilePointer(h, 9, 0, 0);
+    s = _wfdopen(h, L"r");
+    check("_wfdopen, _setmode", s && ftell(s) == 9 && fgets(line, 100, s) && !strcmp(line, "line 2\n") && _setmode(s, 0x8000) == 0x4000 && fgets(line, 100, s) && !strcmp(line, "1.5 -2 0x1f\r\n")
+          && _setmode(s, 0x4000) == 0x8000 && !fclose(s) && !CloseHandle(h) && !_wfdopen(h, L"r"));
     s = fopen("\\test files\\text.txt", "wb");
     ok = s && fwrite("a\rb\r\n\r\x1azz", 1, 9, s) == 9 && !fclose(s) && (s = fopen("\\test files\\text.txt", "rt"));
     check("CR alone, Ctrl-Z", ok && fgetc(s) == 'a' && fgetc(s) == '\r' && fgetc(s) == 'b' && fgetc(s) == '\n' && fgetc(s) == '\r' && !feof(s) && fgetc(s) == -1 && feof(s) && !fclose(s));
@@ -224,6 +232,10 @@ static void streams(void) {
     ok = _snprintf(line, 100, "%5.2f|%-4d|%04x", 3.14159, 42, 0xab) == 15 && !strcmp(line, " 3.14|42  |00ab") && _snprintf(word, 4, "12345") == -1;
     ok &= !strcmp(strtok(line, "|"), " 3.14") && !strcmp(strtok(0, "|"), "42  ") && strtol("-0x1Fz", &p, 0) == -31 && *p == 'z' && !_stricmp("ABC", "abc") && _stricmp("a", "b") < 0;
     check("printf, strtok, strtol", ok);
+    ok = _snprintf(line, 100, "%.12g %.15g %.10f %.0f", 1 / 3.0, 0.1, 2 / 3.0, 123456789012345.0) > 0 && !strcmp(line, "0.333333333333 0.1 0.6666666667 123456789012345");
+    ok &= _snprintf(line, 100, "%.17g %.20f", 0.1, 0.5) > 0 && !strcmp(line, "0.10000000000000001 0.50000000000000000000");
+    check("all the digits of a double", ok);
+    check("_hypot", is_double(_hypot(3, -4), 0x40140000));
     WCHAR w[20];
     ok = MultiByteToWideChar(65001, 0, "Привет €😀", -1, w, 20) == 11 && !wcscmp(w, L"Привет €\xd83d\xde00") && WideCharToMultiByte(65001, 0, w, -1, line, 100, 0, 0) == 21 && !strcmp(line, "Привет €😀");
     check("UTF-8", ok);

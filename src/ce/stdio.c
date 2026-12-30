@@ -154,6 +154,19 @@ u32 ce__wfopen(u32 name, u32 mode) {
     open_streams = f;
     return (u32)(uintptr_t)f;
 }
+u32 ce__wfdopen(u32 handle, u32 mode) {        /* a stream on what CreateFile() gave */
+    stream_t *f = plat_alloc(sizeof *f, 8);
+    u32 how;
+    if (!f) return 0;
+    memset(f, 0, sizeof *f);
+    if (!mode || !set_mode(f, G(WCHAR, mode), &how) || ce_GetFileSize(handle, 0) == ~0u) { plat_free(f); return 0; }
+    f->back = END;
+    f->handle = handle;
+    f->base = ce_SetFilePointer(handle, 0, 0, f->append ? 2 : 1);
+    f->next = open_streams;
+    open_streams = f;
+    return (u32)(uintptr_t)f;
+}
 u32 ce_fopen(u32 name, u32 mode) {
     WCHAR wide[260], m[16];
     if (!name || !mode) return 0;
@@ -184,6 +197,14 @@ int ce__fcloseall(void) {
     return n;
 }
 u32 ce__getstdfilex(u32 i) { return i < 3 ? (u32)(uintptr_t)&std[i] : 0; }
+int ce__setmode(u32 file, u32 mode) {
+    enum { O_TEXT = 0x4000, O_BINARY = 0x8000 };
+    stream_t *f = G(stream_t, file);
+    if (!file || (mode != O_TEXT && mode != O_BINARY)) return -1;
+    int was = f->text ? O_TEXT : O_BINARY;
+    f->text = mode == O_TEXT;
+    return was;
+}
 u32 ce__fileno(u32 file) { return G(stream_t, file)->handle; }
 
 void ce_stdio_init(void) {

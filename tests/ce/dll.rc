@@ -1,0 +1,9 @@
+STRINGTABLE
+#ifdef EXE
+{ 1 "the EXE's" }
+#elif defined ALPHA
+{ 1 "the DLL's" }
+#else
+{ 1 "nobody's code" }
+5 RCDATA { 1234, 5678, 9 }
+#endif

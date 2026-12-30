@@ -74,7 +74,7 @@ static ce_thread_t *ce_current;
 static ce_thread_t *threads[MAX_THREADS];       /* the first is the program's: when it ends, all do */
 static u32 n_threads, order;
 static ce_thread_t idle CE_COLD_BSS, main_thread CE_COLD_BSS, pausing CE_COLD_BSS;
-static bool running;
+static bool running, ending;
 static object_t objects[MAX_OBJECTS] CE_COLD_BSS;
 static ce_thread_t *dead;                       /* its memory is still to be freed (linked by `section`) */
 
@@ -219,6 +219,7 @@ static void __attribute__((noreturn)) pause_loop(void) {
 }
 void ce_pause(void) { pause_wanted = running; }
 static void __attribute__((noreturn)) thread_start(ce_thread_t *t) {
+    ce_modules_thread(true);
     ce_ExitThread((u32)xlat_call(t->arg, 0, 0, 0, t->fn));
     __builtin_unreachable();
 }
@@ -525,8 +526,7 @@ static void end(ce_thread_t *t, u32 code) {
     for (; i < n_threads; i++) threads[i] = threads[i + 1];
     t->state = DEAD;
     t->timed = t->messages = false;
-    t->section = dead;
-    dead = t;
+    if (t != &main_thread) { t->section = dead; dead = t; }     /* that one's memory is not from here */
     for (i = 0; i < MAX_OBJECTS; i++) {
         object_t *o = &objects[i];
         if (o->thread != t) continue;
@@ -539,8 +539,18 @@ static void end(ce_thread_t *t, u32 code) {
         }
     }
 }
+/* The program's DLLs are told, when nobody else runs any more */
+void ce_process_exit(u32 code) {
+    if (!ending && ce_modules_any()) {
+        ending = true;
+        for (u32 i = n_threads; i--;) if (threads[i] != ce_current) end(threads[i], code);
+        ce_modules_end();
+    }
+    xlat_exit(code);
+}
 void ce_ExitThread(u32 code) {
-    if (ce_current == &main_thread) xlat_exit(code);
+    if (ce_current == &main_thread) ce_process_exit(code);
+    ce_modules_thread(false);
     end(ce_current, code);
     block();
     __builtin_unreachable();
@@ -549,11 +559,11 @@ u32 ce_TerminateThread(u32 h, u32 code) {
     object_t *o = object(h, THREAD);
     if (!o) return 0;
     if (o->thread == ce_current) ce_ExitThread(code);
-    if (o->thread == &main_thread) xlat_exit(code);
+    if (o->thread == &main_thread) ce_process_exit(code);
     if (o->thread) end(o->thread, code);
     return 1;
 }
-void ce_TerminateProcess(u32 process, u32 code) { (void)process; xlat_exit(code); }
+void ce_TerminateProcess(u32 process, u32 code) { (void)process; ce_process_exit(code); }
 u32 ce_GetExitCodeThread(u32 h, u32 code) {
     object_t *o = object(h, THREAD);
     if (o) *G(u32, code) = o->count;
@@ -698,6 +708,11 @@ static u32 stopped(u32 pc[XLAT_STOPPED]) {
     return n;
 }
 
+static u32 exe_entry;
+static void main_start(u32 a, u32 b, u32 c, u32 d) {           /* native, but called as the program is */
+    enum { STATUS_DLL_INIT_FAILED = (int)0xc0000142 };
+    ce_process_exit(ce_modules_start() ? (u32)xlat_call(a, b, c, d, exe_entry) : (u32)STATUS_DLL_INIT_FAILED);
+}
 u32 ce_threads_run(u32 entry, u32 lo, u32 hi, const u32 args[4]) {
     static uint64_t idle_stack[16];             /* an exception's frame, no more */
     static uint64_t pause_stack[32];            /* and a little */
@@ -719,7 +734,9 @@ u32 ce_threads_run(u32 entry, u32 lo, u32 hi, const u32 args[4]) {
     SYST[0] = 7;                                /* the processor's clock, its interrupt, on */
     set_limit(lo);
     running = true;
-    u32 code = (u32)xlat_run(entry, hi, args);  /* whoever ends the program returns from here */
+    ending = false;
+    exe_entry = entry;
+    u32 code = (u32)xlat_run((u32)(uintptr_t)main_start, hi, args);  /* whoever ends the program returns from here */
     running = false;
     SYST[0] = 0;
     ICSR = PENDSVCLR | PENDSTCLR;

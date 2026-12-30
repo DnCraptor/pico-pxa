@@ -137,9 +137,13 @@ static void add_button(u32 bar, u32 i, int32_t image, u32 id, u32 state, u32 sty
     tbbutton_t b = { image, (int32_t)id, (uint8_t)state, (uint8_t)style, 0, 0, text ? (int32_t)P(text) : -1 };
     if (gwe_send(bar, TB_ADDBUTTONSW, 1, P(&b)) && sub) gwe_send(bar, BAR_SETSUB, i, sub);
 }
+void ce_Sleep(u32 ms);
 u32 ce_SHCreateMenuBar(u32 info) {
     static const WCHAR *const usual[8] = { u"New", u"Edit", u"Tools", u"View", u"File", u"Go", u"Favorites", u"Open" };             /* IDS_SHNEW.. */
     menubar_t *m = G(menubar_t, info);
+    /* The bar is the shell's, which is another process: who asks for one waits for it, and threads with a lower
+     * priority get their turn. Python CE counts on that. */
+    ce_Sleep(5);
     if (!gwe_start() || !window_of(m->parent)) return 0;
     shell_wanted();
     common_start();
@@ -264,7 +268,6 @@ u32 ce_SHRecognizeGesture(u32 info) {
     enum { RETURNCMD = 1, NOTIFYPARENT = 2, GN_CONTEXTMENU = 1000, HOLD = 700 };
     const struct { u32 size, h; point_t at; u32 flags; } i = *G(const __typeof__(i), info);
     u32 ce_PeekMessageW(u32 to, u32 h, u32 lo, u32 hi, u32 remove), start = plat_ticks();
-    void ce_Sleep(u32 ms);
     window_t *w = window_of(i.h);
     msg_t m;
     if (!w) return 0;

@@ -239,7 +239,7 @@ static uint32_t through_thunk(uint32_t target) {
     uint32_t slot = xlat_map(fetch(lit));
     if ((slot & 3) || !is_const(slot)) return target;
     uint32_t fn = *(const uint32_t *)(uintptr_t)slot;
-    return is_native(fn) ? fn : target;
+    return is_native(fn) || !(fn & 3) ? fn : target;    /* the API, or a DLL of the program's own */
 }
 
 /* BL and its relatives. lr gets the guest's return address, never a host one: no stack
@@ -1056,10 +1056,17 @@ void xlat_set_low(uint32_t lo, uint32_t hi, uint32_t host) {
 }
 void xlat_clear_const(void) { n_const = 0; }
 bool xlat_add_const(uint32_t lo, uint32_t hi) {
+    for (uint32_t i = 0; i < n_const; i++)              /* import tables follow each other, with a 0 between them */
+        if (lo - const_range[i].hi <= 4) { const_range[i].hi = hi; return true; }
     if (n_const == XLAT_CONST_RANGES) return false;
     const_range[n_const].lo = lo;
     const_range[n_const++].hi = hi;
     return true;
+}
+void xlat_remove_const(uint32_t lo, uint32_t hi) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < n_const; i++) if (const_range[i].lo - lo >= hi - lo) const_range[n++] = const_range[i];
+    n_const = n;
 }
 
 static tr_t tr;

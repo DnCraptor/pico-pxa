@@ -4,9 +4,12 @@
     tools/cepe.py -o hello.exe hello.c              linked at 0x00010000, no relocations (usual on CE)
     tools/cepe.py -o hello.exe --reloc hello.c      with relocations: it can be loaded anywhere
     tools/cepe.py -o hello.exe --rc hello.rc hello.c        with resources (needs MinGW's windres)
+    tools/cepe.py -o a.dll --dll --export 'f,g@7,h=other.k' a.c     a DLL; g has the ordinal 7, h is another DLL's k
+    tools/cepe.py -o x.exe --import 'a.dll:f,g@7' x.c       that uses it; g by its ordinal
 
 Whatever the sources leave undefined is imported from COREDLL.dll, commctrl.dll or aygshell.dll by
-ordinal (src/ce/*_ord.h), or from COREDLL.dll by name if its ordinal is not known.
+ordinal (src/ce/*_ord.h), or from COREDLL.dll by name if its ordinal is not known; __imp_x is the
+address of the import x, as it is for Microsoft's compiler.
 apcs-gnu is the calling convention nearest to Microsoft's: 64-bit arguments start at any register.
 For tests: a program for a real device wants a real tool chain.
 SPDX-License-Identifier: MIT
@@ -16,17 +19,16 @@ import argparse, os, re, struct, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CC = 'arm-none-eabi-'
 RC = 'x86_64-w64-mingw32-windres'
-BASE = 0x10000
 DLLS = ['COREDLL.dll', 'commctrl.dll', 'aygshell.dll']
 
 LD = '''
-ENTRY(%(entry)s)
+%(entry)s
 SECTIONS {
     __ImageBase = %(base)#x;
     . = __ImageBase + 0x1000;
     .text  : { *(.text .text.*) }
     . = ALIGN(0x1000);
-    .rdata : { *(.rodata .rodata.*) . = ALIGN(4); __imports = .; . += %(import_bytes)d; }
+    .rdata : { *(.rodata .rodata.*) . = ALIGN(4); __imports = .; . += %(import_bytes)d; __exports = .; . += %(export_bytes)d; }
     . = ALIGN(0x1000);
     .data  : { *(.iat) *(.data .data.*) . = ALIGN(4); LONG(0) }
     .bss   : { *(.bss .bss.* COMMON) . = ALIGN(4); }
@@ -129,19 +131,46 @@ def main():
     p.add_argument('-o', required=True)
     p.add_argument('--reloc', action='store_true')
     p.add_argument('--by-name', action='store_true', help='import by name, as cegcc does')
-    p.add_argument('--entry', default='WinMainCRTStartup')
+    p.add_argument('--dll', action='store_true')
+    p.add_argument('--entry', help='WinMainCRTStartup, a DLL\'s DllMain; none: it has none')
+    p.add_argument('--export', default='')
+    p.add_argument('--import', dest='own', action='append', default=[])
+    p.add_argument('--machine', type=lambda s: int(s, 0), default=0x1c0, help='the processor that its header names')
     p.add_argument('--cflags', default='')
     p.add_argument('--rc', help='its resources')
-    p.add_argument('src', nargs='+')
+    p.add_argument('src', nargs='*')
     a = p.parse_args()
+    a.reloc |= a.dll and bool(a.src)                        # one with resources only has nothing to relocate
+    a.entry = a.entry or ('DllMain' if a.dll else 'WinMainCRTStartup')
+    BASE = 0x10000000 if a.dll else 0x10000
     ords, dll_of = {}, {}
     for dll in reversed(DLLS):
         for m in re.finditer(r'^ORD\((\d+), (\w+)\)', open(HERE + '/../src/ce/' + dll[:-4].lower() + '_ord.h').read(), re.M):
             ords[m[2]], dll_of[m[2]] = int(m[1]), dll
+    for own in a.own:
+        dll, names = own.split(':')
+        DLLS.append(dll)
+        for n in names.split(','):
+            n, _, o = n.partition('@')
+            dll_of[n] = dll
+            ords.pop(n, None)
+            if o:
+                ords[n] = int(o)
+    exports, o = [], 0                                  # ordinal, name, of another DLL
+    for n in filter(None, a.export.split(',')):
+        n, _, to = n.partition('=')
+        n, _, k = n.partition('@')
+        o = int(k) if k else o + 1
+        exports.append((o, n, to))
+    n_fn = max((x[0] for x in exports), default=0)
+    export_bytes = exports and 40 + n_fn * 4 + len(exports) * 6 + sum(len(x[1]) + len(x[2]) + 2 for x in exports) + len(os.path.basename(a.o)) + 1 or 0
     with tempfile.TemporaryDirectory() as t:
+        if not a.src:
+            a.src = [t + '/none.c']
+            open(a.src[0], 'w').close()
         run(CC + 'gcc', '-marm', '-march=armv5te', '-mfloat-abi=soft', '-mabi=apcs-gnu', '-O2', '-Wall', '-fshort-wchar', '-ffreestanding',
             '-fno-asynchronous-unwind-tables', '-nostdlib', '-r', *a.cflags.split(), *a.src, '-lgcc', '-o', t + '/a.o')
-        need = sorted((l.split()[-1] for l in run(CC + 'nm', '-u', t + '/a.o').splitlines()), key=lambda n: (DLLS.index(dll_of.get(n, DLLS[0])), n))
+        need = sorted({re.sub('^__imp_', '', l.split()[-1]) for l in run(CC + 'nm', '-u', t + '/a.o').splitlines()}, key=lambda n: (DLLS.index(dll_of.get(n, DLLS[0])), n))
         dlls = [(d, [n for n in need if dll_of.get(n, DLLS[0]) == d]) for d in DLLS]
         dlls = [d for d in dlls if d[1]] or dlls[:1]
         named = {n for n in need if a.by_name or n not in ords}
@@ -150,15 +179,15 @@ def main():
               for n in names:
                 f.write(f' .section .text.thunk,"ax"\n .arm\n .global {n}\n .type {n},%function\n{n}: ldr ip,1f\n ldr pc,[ip]\n1: .word __imp_{n}\n')
                 f.write(f' .section .iat,"aw"\n .global __imp_{n}\n__imp_{n}: .word 0\n')
-              f.write(f' .section .iat,"aw"\n .global __iat_end{d[:-4]}\n__iat_end{d[:-4]}: .word 0\n')
+              f.write(f' .section .iat,"aw"\n .global __iat_end{DLLS.index(d)}\n__iat_end{DLLS.index(d)}: .word 0\n')
         size = 20 + sum(20 + (len(names) + 1) * 4 + 16 for _, names in dlls) + sum(len(n) + 4 for n in named)
-        open(t + '/ld', 'w').write(LD % dict(entry=a.entry, base=BASE, import_bytes=size))
+        open(t + '/ld', 'w').write(LD % dict(entry='' if a.entry == 'none' else f'ENTRY({a.entry})', base=BASE, import_bytes=(size + 3) & ~3, export_bytes=export_bytes))
         run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=gnu', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
         e = Elf(t + '/a.elf')
         end = sum(e.section('.bss')[:2])
         rsrc = (end + 0xfff) & ~0xfff
         if a.rc:
-            run(RC, '-O', 'res', a.rc, t + '/a.res')
+            run(RC, *(f for f in a.cflags.split() if f[:2] == '-D' and "'" not in f), '-O', 'res', a.rc, t + '/a.res')
             res = resources(t + '/a.res', rsrc - BASE)
             end = rsrc + len(res)
 
@@ -171,7 +200,7 @@ def main():
         at += (len(names) + 1) * 4
     first = None
     for k, (d, names) in enumerate(dlls):
-        iat = e.sym['__imp_' + names[0]] if names else e.sym['__iat_end' + d[:-4]]
+        iat = e.sym['__imp_' + names[0]] if names else e.sym[f'__iat_end{DLLS.index(d)}']
         first = first or iat
         struct.pack_into('<5I', b, k * 20, imp + tables[k] - BASE, 0, 0, imp + at - BASE, iat - BASE)
         b[at:at + len(d) + 1] = d.encode() + b'\0'
@@ -187,9 +216,27 @@ def main():
             assert e.sym['__imp_' + n] == iat + i * 4
             struct.pack_into('<I', data[2], iat + i * 4 - data[0], v)
     rdata[2][imp - rdata[0]:imp - rdata[0] + size] = b
+    exp = e.sym['__exports']
+    if exports:
+        fns, text_at = 40, 40 + n_fn * 4 + len(exports) * 6
+        b, names, by_name = bytearray(export_bytes), 40 + n_fn * 4, sorted(exports, key=lambda x: x[1].encode())
+
+        def string(s):
+            nonlocal text_at
+            b[text_at:text_at + len(s)] = s.encode()
+            text_at += len(s) + 1
+            return exp - BASE + text_at - len(s) - 1
+        struct.pack_into('<10I', b, 0, 0, 0, 0, string(os.path.basename(a.o)), 1, n_fn, len(exports), *(exp - BASE + x for x in (fns, names, names + len(exports) * 4)))
+        for o, n, to in exports:
+            struct.pack_into('<I', b, fns + (o - 1) * 4, string(to) if to else e.sym[n] - BASE)
+        for i, (o, n, _) in enumerate(by_name):
+            struct.pack_into('<I', b, names + i * 4, string(n))
+            struct.pack_into('<H', b, names + len(exports) * 4 + i * 2, o - 1)
+        rdata[2][exp - rdata[0]:exp - rdata[0] + export_bytes] = b
 
     secs = [(b'.text', text, 0x60000020), (b'.rdata', rdata, 0x40000040), (b'.data', (data[0], bss[0] + bss[1] - data[0], data[2]), 0xc0000040)]
     dirs = [(0, 0)] * 16
+    dirs[0] = (exp - BASE, export_bytes) if exports else (0, 0)
     dirs[1] = (imp - BASE, 20 * (len(dlls) + 1))
     dirs[12] = (first - BASE, len(need) * 4 + (len(dlls) - 1) * 4)
     if a.rc:
@@ -208,8 +255,8 @@ def main():
 
     out, off = bytearray(), 0x400
     end = max(s[1][0] + s[1][1] for s in secs) - BASE
-    head = struct.pack('<4sHHIIIHH', b'PE\0\0', 0x1c0, len(secs), 0, 0, 0, 0xe0, 0x102 | (0 if a.reloc else 1))
-    head += struct.pack('<HBB9I', 0x10b, 7, 10, len(text[2]), 0, bss[1], e.entry - BASE, 0x1000, rdata[0] - BASE, BASE, 0x1000, 0x200)
+    head = struct.pack('<4sHHIIIHH', b'PE\0\0', a.machine, len(secs), 0, 0, 0, 0xe0, 0x102 | (0 if a.reloc else 1) | a.dll << 13)
+    head += struct.pack('<HBB9I', 0x10b, 7, 10, len(text[2]), 0, bss[1], 0 if a.entry == 'none' else e.entry - BASE, 0x1000, rdata[0] - BASE, BASE, 0x1000, 0x200)
     head += struct.pack('<6HIIIIHH6I', 4, 20, 0, 0, 4, 20, 0, (end + 0xfff) & ~0xfff, 0x400, 0, 9, 0, 0x10000, 0x1000, 0x100000, 0x1000, 0, 16)
     head += b''.join(struct.pack('<II', *d) for d in dirs)
     for name, (va, vs, raw), flags in secs:

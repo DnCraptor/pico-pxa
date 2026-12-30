@@ -30,10 +30,13 @@ typedef uint16_t WCHAR;
 
 /* ---- coredll_tab.c ---- */
 
-/* What a program's import of any DLL gets: our function, else a stub that says what is missing. */
-uint32_t ce_import(const char *dll, uint32_t ordinal, const char *name);
+/* What an import of any DLL gets: our function, else that of the program's own DLL, else a stub that
+ * says what is missing. ce_proc: 0 instead of a stub */
+uint32_t ce_import(const ce_module_t *m, const char *dll, uint32_t ordinal, const char *name);
+uint32_t ce_proc(const char *dll, uint32_t ordinal, const char *name);
 extern uint32_t ce_missing_imports;             /* since the start */
 void ce_missing_init(void);
+void ce_missing_forget(uint32_t of);            /* the module that was at this address: its stubs are free */
 /* The same for a system call made directly: xlat_kernel_hook */
 uint32_t ce_kernel_call(uint32_t guest);
 uint32_t ce_gx_proc(const char *name);          /* gx.c: gx.dll's; 0: it has none */
@@ -41,15 +44,29 @@ extern bool ce_gapi_arrow;                      /* message.c: the arrow also ove
 /* LoadLibrary and GetProcAddress for the DLLs that are native code; 0: there is none */
 uint32_t ce_native_dll(const WCHAR *name);
 uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name);
+const char *ce_native_name(uint32_t module);    /* NULL: it is none of them */
+
+/* ---- module.c ---- */
+
+const ce_module_t *ce_module_of(uint32_t h);    /* 0: the program */
+uint32_t ce_own_proc(const char *dll, uint32_t ordinal, const char *name);      /* of a DLL of the program's own */
+/* For coredll.c: gives the EXE and all the DLLs that it needs their imports */
+ce_error_t ce_modules_init(const ce_module_t *exe, const WCHAR *path);
+/* For thread.c. In the program's first thread, before its entry; false: a DLL does not want to start */
+bool ce_modules_start(void);
+bool ce_modules_any(void);
+void ce_modules_end(void);                      /* in the last thread */
+void ce_modules_thread(bool starts);            /* in that thread, else it ends */
+/* "alpha.dll + 12ab": what lies at this address of the program's; false: no module */
+bool ce_where(uint32_t address, char *to, uint32_t cap);
 
 /* ---- coredll.c ---- */
 
-/* The program about to run. cmdline: UTF-16, without the EXE's name, as CE has it */
-void ce_process_init(const ce_module_t *exe, const WCHAR *path, const WCHAR *cmdline);
+/* The program about to run, as ce_load() has left it: gets its imports, with its own DLLs from the card.
+ * cmdline: UTF-16, without the EXE's name, as CE has it */
+ce_error_t ce_process_init(const ce_module_t *exe, const WCHAR *path, const WCHAR *cmdline);
 /* Runs it on the stack [lo, hi) and returns its exit code; its files are closed then. */
 uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, const WCHAR *cmdline, uint32_t show);
-
-const ce_module_t *ce_module_of(uint32_t h);     /* 0: the program */
 
 /* UTF-16 and UTF-8. Both end `to` with a 0 and return the length without it, ~0: it was too long. */
 uint32_t ce_to_utf8(char *to, uint32_t cap, const WCHAR *s);
@@ -76,6 +93,7 @@ extern uint32_t ce_exe_stack;                   /* what the EXE's header asks fo
 uint32_t ce_stack_size(uint32_t asked);         /* what it gets */
 void ce_threads_init(uint32_t *process);        /* the process's handle */
 /* The program's first thread runs `entry`; returns when the program ends. */
+void __attribute__((noreturn)) ce_process_exit(uint32_t code);  /* by the running thread */
 uint32_t ce_threads_run(uint32_t entry, uint32_t stack_lo, uint32_t stack_hi, const uint32_t args[4]);
 /* Threads for message.c, by handle. ce_wait_or_message: like WaitForMultipleObjects, but
  * ce_thread_wake() and new input (ce_input_waits) end it too: then the result is n. */
@@ -111,6 +129,8 @@ void ce_handles_close(void);
 
 void ce_files_init(const char *folder);         /* the program's \, with a / at the end: "/PXA/" */
 void ce_name_of(WCHAR *to, uint32_t cap, const char *path);     /* what the program calls FatFs's `path` */
+enum { CE_PATH_BYTES = 3 * 260 + 40 };
+bool ce_file_at(const WCHAR *name, char path[CE_PATH_BYTES]);   /* and the other way round, if there is such a file */
 /* While the program stands still the card goes (another has it, or it is taken out), and is back:
  * its open files are closed, and opened again at the same place. One that is gone gives errors. */
 void ce_files_away(void);

@@ -93,28 +93,36 @@ static ce_error_t relocate(const ce_loader_t *l, ce_module_t *m, uint32_t off, u
     return CE_OK;
 }
 
-static ce_error_t bind(const ce_loader_t *l, ce_module_t *m, dir_t dir) {
-    if (!dir.rva) return CE_OK;
-    for (uint32_t d = dir.rva;; d += 20) {
-        uint32_t desc[5];                           /* names, time, forwarder, dll, addresses */
-        if (!inside(m, d, sizeof desc)) return CE_BAD;
-        memcpy(desc, at(m, d), sizeof desc);
-        if (!desc[3]) return CE_OK;
-        const char *dll = text(m, desc[3]);
-        uint32_t from = desc[0] ? desc[0] : desc[4], to = desc[4], n = 0;
+typedef struct { uint32_t names, time, forwarder, dll, addresses; } import_t;
+static bool import_of(const ce_module_t *m, uint32_t i, import_t *d) {          /* number i; dll 0: the end */
+    if (!m->imports || !inside(m, m->imports + i * sizeof *d, sizeof *d)) return false;
+    memcpy(d, at(m, m->imports + i * sizeof *d), sizeof *d);
+    return true;
+}
+const char *ce_needs(const ce_module_t *m, uint32_t i) {
+    import_t d;
+    return import_of(m, i, &d) && d.dll ? text(m, d.dll) : NULL;
+}
+
+ce_error_t ce_bind(ce_module_t *m, ce_import_t import) {
+    import_t d;
+    for (uint32_t i = 0; m->imports; i++) {
+        if (!import_of(m, i, &d)) return CE_BAD;
+        if (!d.dll) break;
+        const char *dll = text(m, d.dll);
+        uint32_t from = d.names ? d.names : d.addresses, to = d.addresses, n = 0;
         if (!dll || (from | to) & 3) return CE_BAD;
         for (;; n++) {
             if (!inside(m, from + n * 4, 4) || !inside(m, to + n * 4, 4) || to < m->rom) return CE_BAD;
-            uint32_t v = *(uint32_t *)at(m, from + n * 4), a;
+            uint32_t v = *(uint32_t *)at(m, from + n * 4);
             if (!v) break;
             const char *name = NULL;
             if (!(v >> 31) && !(name = text(m, v + 2))) return CE_BAD;
-            a = l->import(dll, name ? 0 : v & 0xffff, name);
-            if (!a) m->missing++;
-            *(uint32_t *)at(m, to + n * 4) = a;
+            *(uint32_t *)at(m, to + n * 4) = import(m, dll, name ? 0 : v & 0xffff, name);
         }
         if (n) xlat_add_const(m->host + to, m->host + to + n * 4);
     }
+    return CE_OK;
 }
 
 ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m) {
@@ -127,7 +135,7 @@ ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m) {
     if (!l->read(l->file, pe, h, 24)) return CE_READ;
     if (rd32(h) != 0x4550) return CE_NOT_PE;
     uint32_t machine = rd16(h + 4), n_sec = rd16(h + 6), opt = rd16(h + 20), flags = rd16(h + 22);
-    if (machine != 0x1c0 && machine != 0x1c2) return CE_NOT_ARM;        /* 0x1c4 is Thumb-2: Windows RT */
+    if (l->kind != CE_DATA && machine != 0x1c0 && machine != 0x1c2) return CE_NOT_ARM;        /* 0x1c4 is Thumb-2: Windows RT */
     if (opt < 0x60 || n_sec == 0 || n_sec > MAX_SECTIONS) return CE_BAD;
     memset(h, 0, sizeof h);
     if (!l->read(l->file, pe + 24, h, opt < sizeof h ? opt : sizeof h)) return CE_READ;
@@ -151,9 +159,10 @@ ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m) {
         uint32_t end = s->rva + (s->vsize ? s->vsize : s->raw);
         if (!(s->flags & SEC_DISCARD) && end > m->size) m->size = end;
     }
-    bool can_move = reloc_off && !(flags & 1);
+    bool stripped = flags & 1, can_move = l->kind == CE_DATA || (reloc_off && !stripped);
+    if (l->kind == CE_LIBRARY && !reloc_off) can_move = !stripped || !entry;    /* nothing to relocate, as in one with resources only */
     m->fixed = !can_move;
-    if (m->fixed && (m->dll || linked & 0xffff || linked + m->size > 0x02000000)) return CE_BAD;
+    if (m->fixed && (l->kind == CE_LIBRARY || linked & 0xffff || linked + m->size > 0x02000000)) return CE_BAD;
     if (!m->size || entry >= m->size) return CE_BAD;
 
     ce_error_t e = CE_OK;
@@ -171,17 +180,25 @@ ce_error_t ce_load(const ce_loader_t *l, ce_module_t *m) {
     if (!m->host) return CE_MEMORY;
     m->base = m->fixed ? linked : m->host;
     if (e == CE_OK && !read_image(l, sec, n_sec, m->rom, m->size - m->rom, at(m, m->rom))) e = CE_READ;
-    if (e == CE_OK && !m->fixed && m->host != linked) e = relocate(l, m, reloc_off, reloc.size, m->host - linked);
-    if (e == CE_OK) e = bind(l, m, dir[1]);
+    if (e == CE_OK && !m->fixed && l->kind != CE_DATA && reloc_off && m->host != linked) e = relocate(l, m, reloc_off, reloc.size, m->host - linked);
     if (e != CE_OK) { if (!m->rom) l->free((void *)(uintptr_t)m->host); return e; }
 
-    for (uint32_t i = 0; i < n_sec; i++) {
+    uint32_t lo = 0, hi = 0;                            /* neighbours are one range */
+    for (uint32_t i = 0; l->kind != CE_DATA && i < n_sec; i++) {
         section_t *s = &sec[i];
-        if (!(s->flags & SEC_DISCARD) && (!(s->flags & SEC_WRITE) || s->flags & SEC_CODE))
-            xlat_add_const(m->host + s->rva, m->host + s->rva + (s->vsize ? s->vsize : s->raw));
+        bool never_changes = !(s->flags & SEC_DISCARD) && (!(s->flags & SEC_WRITE) || s->flags & SEC_CODE);
+        if (never_changes && (s->rva == dir[2].rva || s->rva == dir[3].rva)) continue;          /* the resources, the function table: no code reads them so */
+        if (never_changes && hi <= s->rva && s->rva - hi < 0x1000 && hi) hi = s->rva + (s->vsize ? s->vsize : s->raw);
+        else {
+            if (hi) xlat_add_const(m->host + lo, m->host + hi);
+            lo = s->rva;
+            hi = never_changes ? lo + (s->vsize ? s->vsize : s->raw) : 0;
+        }
     }
+    if (hi) xlat_add_const(m->host + lo, m->host + hi);
     if (m->fixed) xlat_set_low(linked, linked + ((m->size + 0xfff) & ~0xfffu), m->host);
-    if (entry) m->entry = m->base + entry;
+    if (entry && l->kind != CE_DATA && (m->dll || l->kind == CE_PROGRAM)) m->entry = m->base + entry;
+    if (l->kind != CE_DATA && inside(m, dir[1].rva, 20)) m->imports = dir[1].rva;
     if (inside(m, dir[0].rva, dir[0].size) && dir[0].size >= 40) { m->edata = dir[0].rva; m->edata_size = dir[0].size; }
     if (inside(m, dir[2].rva, dir[2].size)) { m->rsrc = dir[2].rva; m->rsrc_size = dir[2].size; }
     if (inside(m, dir[3].rva, dir[3].size)) { m->pdata = dir[3].rva; m->pdata_size = dir[3].size; }
@@ -207,6 +224,5 @@ uint32_t ce_export(const ce_module_t *m, uint32_t ordinal, const char *name) {
     } else i = ordinal - base;
     if (i >= n_fn) return 0;
     uint32_t rva = ((uint32_t *)at(m, fns))[i];
-    if (!rva || rva - m->edata < m->edata_size) return 0;
-    return m->base + rva;
+    return rva ? m->base + rva : 0;
 }

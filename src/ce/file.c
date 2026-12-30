@@ -16,7 +16,7 @@
 
 typedef uint32_t u32;
 
-enum { MAX_PATH = 260, PATH_BYTES = 3 * MAX_PATH + 40 };
+enum { MAX_PATH = 260 };
 enum { INVALID = -1 };
 #ifndef CE_MAP_FROM
 #define CE_MAP_FROM (1 << 20)                   /* bytes: a larger file gets a map, see make_map() */
@@ -58,7 +58,7 @@ static bool there(u32 volume) {
 }
 
 /* CE's name to FatFs's. *top: 1: it is \, 2: a volume; FatFs has no attributes for these. */
-static bool card_path(char to[PATH_BYTES], const WCHAR *s, int *top) {
+static bool card_path(char to[CE_PATH_BYTES], const WCHAR *s, int *top) {
     const char *start = root;
     while (*s == '\\' || *s == '/') s++;
     u32 first = 0;
@@ -67,7 +67,7 @@ static bool card_path(char to[PATH_BYTES], const WCHAR *s, int *top) {
     while (*s == '\\' || *s == '/') s++;
     u32 n = strlen(start);
     memcpy(to, start, n + 1);
-    if (ce_wide_length(s) >= MAX_PATH || ce_to_utf8(to + n, PATH_BYTES - n, s) == ~0u) { fail(ERROR_INVALID_NAME); return false; }
+    if (ce_wide_length(s) >= MAX_PATH || ce_to_utf8(to + n, CE_PATH_BYTES - n, s) == ~0u) { fail(ERROR_INVALID_NAME); return false; }
     u32 end = n;
     for (; to[end]; end++) if (to[end] == '\\') to[end] = '/';
     while (end > n && to[end - 1] == '/') to[--end] = 0;
@@ -78,7 +78,7 @@ static bool card_path(char to[PATH_BYTES], const WCHAR *s, int *top) {
 /* FatFs's name to CE's, for the program's own path: always with the volume. Programs take the folder
  * they are in from it by cutting the name off, and for one in \ nothing would be left. */
 void ce_name_of(WCHAR *to, u32 cap, const char *path) {
-    char full[PATH_BYTES] = "0:";
+    char full[CE_PATH_BYTES] = "0:";
     WCHAR wide[MAX_PATH];
     strncpy(full + (path[0] && path[1] == ':' ? 0 : 2), path, sizeof full - 3);
     const char *rest = full;
@@ -95,7 +95,7 @@ void ce_name_of(WCHAR *to, u32 cap, const char *path) {
 
 static u32 attributes(const FILINFO *fi) { u32 a = fi->fattrib & 0x37; return a ? a : ATTRIBUTE_NORMAL; }
 /* What is there under this name? */
-static bool look(const WCHAR *name, char path[PATH_BYTES], FILINFO *fi) {
+static bool look(const WCHAR *name, char path[CE_PATH_BYTES], FILINFO *fi) {
     int top;
     if (!name || !*name) { fail(ERROR_PATH_NOT_FOUND); return false; }
     if (!card_path(path, name, &top)) return false;
@@ -106,6 +106,7 @@ static bool look(const WCHAR *name, char path[PATH_BYTES], FILINFO *fi) {
     if (r == FR_OK) f_closedir(&d);
     return done(r);
 }
+bool ce_file_at(const WCHAR *name, char path[CE_PATH_BYTES]) { FILINFO fi; return look(name, path, &fi) && !(fi.fattrib & AM_DIR); }
 
 /* ---- open files ---- */
 
@@ -130,7 +131,7 @@ static void file_close(void *p) { file_away(p); plat_free(p); }
 
 u32 ce_CreateFileW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 flags, u32 template) {
     static const uint8_t modes[] = { 0, FA_CREATE_NEW, FA_CREATE_ALWAYS, FA_OPEN_EXISTING, FA_OPEN_ALWAYS, FA_OPEN_EXISTING };
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     FILINFO fi;
     const WCHAR *s = G(WCHAR, name);
     (void)share; (void)security; (void)flags; (void)template;
@@ -267,7 +268,7 @@ u32 ce_GetFileTime(u32 h, u32 made, u32 used, u32 written) {
 }
 /* murr's FatFs is built without f_utime and f_chmod: what these two are given is not kept */
 u32 ce_SetFileTime(u32 h, u32 made, u32 used, u32 written) { (void)made; (void)used; (void)written; return file(h) != NULL; }
-u32 ce_SetFileAttributesW(u32 name, u32 a) { char path[PATH_BYTES]; FILINFO fi; (void)a; return look(G(WCHAR, name), path, &fi); }
+u32 ce_SetFileAttributesW(u32 name, u32 a) { char path[CE_PATH_BYTES]; FILINFO fi; (void)a; return look(G(WCHAR, name), path, &fi); }
 
 u32 ce_GetFileInformationByHandle(u32 h, u32 to) {
     file_t *f = file(h);
@@ -286,12 +287,12 @@ u32 ce_GetFileInformationByHandle(u32 h, u32 to) {
 /* ---- by name ---- */
 
 u32 ce_GetFileAttributesW(u32 name) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     FILINFO fi;
     return look(G(WCHAR, name), path, &fi) ? attributes(&fi) : (u32)INVALID;
 }
 u32 ce_GetFileAttributesExW(u32 name, u32 level, u32 to) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     FILINFO fi;
     u32 *p = G(u32, to);
     (void)level;
@@ -303,20 +304,20 @@ u32 ce_GetFileAttributesExW(u32 name, u32 level, u32 to) {
     return 1;
 }
 u32 ce_DeleteFileW(u32 name) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     FILINFO fi;
     if (!look(G(WCHAR, name), path, &fi)) return 0;
     return fi.fattrib & AM_DIR ? fail(ERROR_ACCESS_DENIED) : done(f_unlink(path));
 }
 u32 ce_CreateDirectoryW(u32 name, u32 security) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     int top;
     (void)security;
     if (!name || !card_path(path, G(WCHAR, name), &top)) return 0;
     return top ? fail(ERROR_ALREADY_EXISTS) : done(f_mkdir(path));
 }
 u32 ce_RemoveDirectoryW(u32 name) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     FILINFO fi;
     int top;
     if (!look(G(WCHAR, name), path, &fi)) return 0;
@@ -325,7 +326,7 @@ u32 ce_RemoveDirectoryW(u32 name) {
     return r == FR_DENIED && !(fi.fattrib & AM_RDO) ? fail(ERROR_DIR_NOT_EMPTY) : done(r);
 }
 u32 ce_MoveFileW(u32 from, u32 to) {
-    char old[PATH_BYTES], new[PATH_BYTES];
+    char old[CE_PATH_BYTES], new[CE_PATH_BYTES];
     FILINFO fi;
     int top;
     if (!look(G(WCHAR, from), old, &fi) || !to || !card_path(new, G(WCHAR, to), &top)) return 0;
@@ -349,7 +350,7 @@ u32 ce_CopyFileW(u32 from, u32 to, u32 only_new) {
     return error ? fail(error) : 1;
 }
 u32 ce_GetDiskFreeSpaceExW(u32 name, u32 mine, u32 all, u32 left) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     FATFS *fs;
     DWORD n;
     if (!card_path(path, name ? G(WCHAR, name) : u"", NULL)) return 0;
@@ -465,7 +466,7 @@ static u32 find_next(find_t *f, u32 to) {
 static void find_close(void *p) { f_closedir(&((find_t *)p)->d); plat_free(p); }
 
 u32 ce_FindFirstFileW(u32 name, u32 to) {
-    char path[PATH_BYTES];
+    char path[CE_PATH_BYTES];
     WCHAR dir[MAX_PATH];
     const WCHAR *s = G(WCHAR, name);
     int top;

@@ -259,7 +259,7 @@ static void cmd_run(const char *line) {
     xlat_flush();
     xlat_stats = (xlat_stats_t){ 0 };
     ce_missing_init();
-    ce_loader_t l = { &f, file_read, plat_alloc, plat_free, ce_import, memory_rom, memory_rom_write, frank_sram_malloc(CE_ROM_BLOCK) };
+    ce_loader_t l = { CE_PROGRAM, &f, file_read, plat_alloc, plat_free, memory_rom, memory_rom_write, frank_sram_malloc(CE_ROM_BLOCK) };
     ce_module_t m;
     repeating_timer_t t;
     add_repeating_timer_ms(8, alive, NULL, &t);
@@ -268,13 +268,13 @@ static void cmd_run(const char *line) {
     f_close(&f);
     memory_rom_end();
     free(l.block);
+    if (e == CE_OK) e = ce_process_init(&m, wpath, args);      /* its own DLLs come with it */
     uint32_t stack_bytes = e == CE_OK ? ce_stack_size(m.stack) : 0;
     uint8_t *stack = e == CE_OK ? plat_alloc(stack_bytes, 8) : NULL;
     if (stack) {
         printf("%s at %08lx (%08lx), %lu bytes, %lu of them in flash; %lu imports missing\n", path, (unsigned long)m.host,
                (unsigned long)m.base, (unsigned long)m.size, (unsigned long)m.rom, (unsigned long)ce_missing_imports);
         xlat_set_code(m.rom ? m.host : PSRAM, PSRAM + frank_psram_size());
-        ce_process_init(&m, wpath, args);
         last.stage = RUNNING;
         mpu_on(true);
         sound_run(true);
@@ -284,7 +284,9 @@ static void cmd_run(const char *line) {
         sound_run(false);
         mpu_on(false);
         if (last.faults) {
+            char where[80];
             show_fault(&last.fault);
+            if (ce_where(last.fault.guest, where, sizeof where)) printf("that is %s\n", where);
             card_mount();                       /* it may have been in the middle of reading it */
         }
         const xlat_stats_t *s = &xlat_stats;

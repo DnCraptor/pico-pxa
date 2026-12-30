@@ -53,7 +53,8 @@ NAMES(X)
 #endif
 #define STUBS 512
 uint32_t ce_missing_imports;
-static struct { const char *name; uint16_t ordinal; char dll[14]; } missing[STUBS] CE_COLD_BSS;     /* the name is in the image */
+/* of: the module that has the import, 0: GetProcAddress asked; the name is in its image. No dll: the stub is free */
+static struct { const char *name; uint32_t of; uint16_t ordinal; char dll[14]; } missing[STUBS] CE_COLD_BSS;
 
 extern char ce_stubs[];
 __asm__(
@@ -86,7 +87,8 @@ uint32_t __attribute__((used)) ce_missing_c(uint32_t a0, uint32_t a1, uint32_t b
     return 0;
 }
 
-void ce_missing_init(void) { ce_missing_imports = 0; shell_end(); }              /* a new program */
+void ce_missing_init(void) { ce_missing_imports = 0; memset(missing, 0, sizeof missing); shell_end(); }          /* a new program */
+void ce_missing_forget(uint32_t of) { for (uint32_t i = 0; i < STUBS; i++) if (missing[i].of == of) missing[i].dll[0] = 0; }
 
 static bool same_dll(const char *a, const char *b) {
     for (; *b; a++, b++) if ((*a >= 'A' && *a <= 'Z' ? *a + 32 : *a) != *b) return false;
@@ -98,9 +100,11 @@ static const char *name_of(uint32_t d, uint32_t ordinal) {       /* NULL: we do 
     for (uint32_t k = 0; d < N_NATIVES && k < natives[d].n; k++) if (natives[d].list[k].ordinal == ordinal) return natives[d].list[k].name;
     return NULL;
 }
-static uint32_t stub(const char *dll, uint32_t ordinal, const char *name) {
-    uint32_t i = ce_missing_imports++;
-    if (i >= STUBS) i = STUBS - 1;
+static uint32_t stub(uint32_t of, const char *dll, uint32_t ordinal, const char *name) {
+    uint32_t i = 0;
+    ce_missing_imports++;
+    while (i < STUBS - 1 && missing[i].dll[0]) i++;             /* the last one is for all that are too many */
+    missing[i].of = of;
     missing[i].name = name ? name : name_of(native(dll), ordinal);
     missing[i].ordinal = (uint16_t)ordinal;
     memset(missing[i].dll, 0, sizeof missing[i].dll);
@@ -119,9 +123,13 @@ static uint32_t find(uint32_t d, uint32_t ordinal, const char *name) {
     if (d == COREDLL && name && !fn) for (uint32_t i = 0; i < sizeof by_name / sizeof *by_name; i++) if (!strcmp(name, by_name[i].name)) fn = by_name[i].fn;
     return (uint32_t)(uintptr_t)fn;
 }
-uint32_t ce_import(const char *dll, uint32_t ordinal, const char *name) {
-    uint32_t fn = find(native(dll), ordinal, name);
-    return fn ? fn : stub(dll, ordinal, name);
+uint32_t ce_proc(const char *dll, uint32_t ordinal, const char *name) {
+    uint32_t d = native(dll);
+    return d < N_NATIVES ? find(d, ordinal, name) : ce_own_proc(dll, ordinal, name);
+}
+uint32_t ce_import(const ce_module_t *m, const char *dll, uint32_t ordinal, const char *name) {
+    uint32_t fn = ce_proc(dll, ordinal, name);
+    return fn ? fn : stub(m->host, dll, ordinal, name);
 }
 
 /* Modules without a file: the handle is the name's address */
@@ -133,10 +141,14 @@ uint32_t ce_native_dll(const WCHAR *path) {
     if (i == AYGSHELL) shell_wanted();
     return i < N_NATIVES ? (uint32_t)(uintptr_t)&natives[i] : 0;
 }
+const char *ce_native_name(uint32_t module) {
+    for (uint32_t i = 0; i < N_NATIVES; i++) if (module == (uint32_t)(uintptr_t)&natives[i]) return natives[i].name;
+    return NULL;
+}
 uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name) {
     for (uint32_t i = 0; i < N_NATIVES; i++) if (module == (uint32_t)(uintptr_t)&natives[i]) {
         uint32_t fn = find(i, ordinal, name);
-        return fn || name ? fn : stub(natives[i].name, ordinal, NULL);          /* a packed EXE gets its imports by number, and does not look */
+        return fn || name ? fn : stub(0, natives[i].name, ordinal, NULL);          /* a packed EXE gets its imports by number, and does not look */
     }
     return 0;
 }
@@ -147,5 +159,5 @@ uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name) {
 uint32_t ce_kernel_call(uint32_t guest) {
     uint32_t n = (0xf0010000u - guest) / 4;
     if (n == (2 << 8 | 2)) return (uint32_t)(uintptr_t)ce_TerminateProcess;
-    return stub("kernel", n, NULL);
+    return stub(0, "kernel", n, NULL);
 }

@@ -73,10 +73,12 @@ extern uint32_t xlat_kdata;
 #define XLAT_KCALL_SIZE 0x10000u
 extern uint32_t (*xlat_kernel_hook)(uint32_t guest);
 /* Host addresses [lo, hi) never change once the program runs (code, literal pools,
- * the import table): loads from there become constants. */
-#define XLAT_CONST_RANGES 16
+ * the import table): loads from there become constants. false: no more room, they stay loads.
+ * All that begins in [lo, hi) is forgotten when a DLL goes; then xlat_flush(). */
+#define XLAT_CONST_RANGES 48
 void xlat_clear_const(void);
 bool xlat_add_const(uint32_t lo, uint32_t hi);
+void xlat_remove_const(uint32_t lo, uint32_t hi);
 
 /* Guest pointer -> host pointer (CE's MapPtrToProcess). */
 typedef struct { uint32_t lo, size, delta; } xlat_low_t;

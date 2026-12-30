@@ -14,7 +14,7 @@ mkdir -p "$OUT/card"; OUT=$(realpath "$OUT"); ln -sfn "$(realpath ../PXA)" "$OUT
 
 # one PROGRAM EXIT_CODE [ARGUMENT] [WHAT IT MUST SAY]
 one() {
-    local log="$OUT/$1$3.txt"
+    local log="$OUT/${1##*/}$3.txt"
     timeout 300 "$RUN" "$IMAGE" FLASH=16 PSRAM=8 "SD=$OUT/card" MS=30000 "INPUT=~C run $1.exe $3~" "UNTIL=OK run" > "$log" 2>&1
     if grep -aq "^exit code $2," "$log" && ! grep -aq WRONG "$log" && grep -aqF -- "${4:-exit code}" "$log"; then
         echo "ok     $1 $3"
@@ -26,6 +26,7 @@ AV=-1073741819; ILLEGAL=-1073741795                     # an access violation, a
 {
     echo "ce-fixed 7"; echo "ce-moved 7"; echo "copy 0"; echo "files 0"; echo "threads 0"; echo "wave 0"; echo "window 0 q"; echo "dialog 0 q"; echo "common 0 q write_over:_ok"
     echo "bench 0"; echo "bench-moved 0"
+    echo "dll/dll 0 n at_the_end:_g0+_d0+_a0+_b0+"; echo "dll/dll 42 quit at_the_end:_g0+_d0+_a0+_b0+"; echo "dll/dll $AV fault that_is_alpha.dll"
     echo "fault 0 0"; echo "fault $AV 1 address_70001234"; echo "fault $AV 2 address_00000000"; echo "fault $AV 3 stack_is_full"
     echo "fault $ILLEGAL 4"; echo "fault $ILLEGAL 5"; echo "fault $ILLEGAL 6 undefined_instruction"
     echo "fault $AV 7 address_70000000"; echo "fault $AV 8 address_70001234"

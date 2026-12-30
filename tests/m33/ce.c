@@ -2,6 +2,7 @@
  * pico-pxa: runs a Windows CE program (an ARM PE file) with the native API of src/ce, on a
  * Cortex-M33. The debug port is the console. FILE.input is what the keyboard and the mouse do, and
  * when to take a picture of the screen: see plat_input_poll(). FILE.wav, if it is there, gets the sound.
+ * FILE.card names files that go onto the card first: a line for each, "FILE [WHERE]", else into \PXA.
  * SPDX-License-Identifier: MIT
  */
 #include <stdlib.h>
@@ -246,6 +247,29 @@ DWORD get_fattime(void) { return ce_fat_time(); }
 void sdcard_led_tag(const void *f, const char *path) { (void)f; (void)path; }   /* murr's FatFs shows which card works */
 void sdcard_led_untag(const void *f) { (void)f; }
 void sdcard_led_set_active(const void *f) { (void)f; }
+static void card_fill(const char *program) {
+    static char list[2000], name[200], buf[4096];
+    strncpy(name, program, sizeof name - 6);
+    strcat(name, ".card");
+    uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a), r[3] = { f, (uint32_t)(uintptr_t)list, sizeof list - 1 }, n;
+    if (f == ~0u) return;
+    semihost(6, r);
+    semihost(2, &f);
+    f_mkdir("/PXA/Windows");
+    for (char *s = strtok(list, "\n"); s; s = strtok(NULL, "\n")) {
+        char *to = strchr(s, ' '), *last = strrchr(s, '/');
+        FIL out;
+        UINT put;
+        if (to) *to++ = 0;
+        else strcat(strcpy(to = name, "/PXA/"), last ? last + 1 : s);
+        a[0] = (uint32_t)(uintptr_t)s; a[2] = strlen(s);
+        if ((f = semihost(1, a)) == ~0u || f_open(&out, to, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { sayf("card: %s, %s\n", s, to); quit(2); }
+        r[0] = f; r[1] = (uint32_t)(uintptr_t)buf; r[2] = sizeof buf;
+        while ((n = sizeof buf - semihost(6, r))) f_write(&out, buf, n, &put);
+        f_close(&out);
+        semihost(2, &f);
+    }
+}
 static void card_open(const char *program) {
     char name[200];
     memset((void *)(uintptr_t)DISK, 0, DISK_BYTES);
@@ -263,6 +287,7 @@ static void card_open(const char *program) {
         if (f_mkfs("", &how, (void *)(uintptr_t)(HEAP_LO), 65536) != FR_OK || f_mount(&fs, "", 1) != FR_OK) { sayf("no card\n"); quit(2); }
     }
     f_mkdir("/PXA");
+    card_fill(program);
 }
 static void card_close(void) {
     f_mount(NULL, "", 0);
@@ -349,7 +374,7 @@ int main(void) {
     xlat_set_native((uint32_t)(uintptr_t)__code_start, (uint32_t)(uintptr_t)__code_end);
     ce_missing_init();
     static uint32_t rom_block[CE_ROM_BLOCK / 4];
-    ce_loader_t l = { (void *)(uintptr_t)f, file_read, plat_alloc, plat_free, ce_import, rom, rom_write, rom_block };
+    ce_loader_t l = { CE_PROGRAM, (void *)(uintptr_t)f, file_read, plat_alloc, plat_free, rom, rom_write, rom_block };
     ce_module_t m;
     memset((void *)(uintptr_t)FLASH_LO, 0xff, FLASH_HI - FLASH_LO);
     ce_error_t e = ce_load(&l, &m);
@@ -360,16 +385,16 @@ int main(void) {
         if (rom_blocks != n || n != m.rom >> 16) quit(5);
     }
     uint32_t rom_sum = sum(m.host, m.host + m.rom);
-    if (e != CE_OK) { sayf("cannot load: %u\n", e); quit(2); }
-    sayf("[ce] at %x, for the program %x, %x bytes, entry %x, %u imports missing\n", m.host, m.base, m.size, m.entry, ce_missing_imports);
-
     static WCHAR args[200];
     ce_to_utf16(args, 200, rest ? rest : "one two");
     WCHAR path[40];
     ce_files_init("/PXA/");
     ce_name_of(path, 40, "/PXA/test.exe");
     ce_clock_set("Dec 29 2026", "12:34:56");
-    ce_process_init(&m, path, args);
+    if (e == CE_OK) e = ce_process_init(&m, path, args);
+    if (e != CE_OK) { sayf("cannot load: %u\n", e); quit(2); }
+    sayf("[ce] at %x, for the program %x, %x bytes, entry %x, %u imports missing\n", m.host, m.base, m.size, m.entry, ce_missing_imports);
+
     host_init();
 #ifdef XLAT_SWEEP
     sweep(&m);
@@ -383,6 +408,8 @@ int main(void) {
     uint32_t code = ce_process_run(stack, stack + stack_bytes, args, 5);
     sound_end();
     if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
+    char where[80];
+    if (faults && ce_where(fault.guest, where, sizeof where)) sayf("that is %s\n", where);
     card_close();
     if (sum(m.host, m.host + m.rom) != rom_sum) { sayf("the flash was written to\n"); quit(5); }
     sayf("[ce] at most %u of %u KB in use\n", most >> 10, (HEAP_HI - HEAP_LO) >> 10);
