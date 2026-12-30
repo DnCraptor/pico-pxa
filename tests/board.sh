@@ -209,6 +209,7 @@ wait 4700
 key Win+F11
 wait 50
 key Up
+key Up
 key Right
 key Enter
 until a serial port
