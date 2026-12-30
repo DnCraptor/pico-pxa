@@ -10,7 +10,7 @@
 typedef uint32_t u32;
 
 enum { OBJ_IMAGES = 36, ILD_MASK = 0x10, ILD_IMAGE = 0x20, SRCCOPY = 0xcc0020 };
-typedef struct { u32 h; int32_t cx, cy; u32 n, room, grow, back, image, mask; uint8_t over[4]; } images_t;
+typedef struct { u32 h; int32_t cx, cy; u32 n, room, grow, back, image, mask; uint8_t over[4]; bool kept; } images_t;
 
 static u32 fail(u32 error) { ce_last_error = error; return 0; }
 u32 ce_GetPixel(u32 hdc, int32_t x, int32_t y);
@@ -51,13 +51,14 @@ u32 ce_ImageList_Create(int32_t cx, int32_t cy, u32 flags, int32_t first, int32_
 }
 u32 ce_ImageList_Destroy(u32 h) {
     images_t *m = list_of(h);
-    if (!m) return 0;
+    if (!m || m->kept) return m != NULL;
     gwe_drop(h);
     ce_DeleteObject(m->image);
     ce_DeleteObject(m->mask);
     plat_free(m);
     return 1;
 }
+void images_keep(u32 h) { images_t *m = list_of(h); if (m) m->kept = true; }
 u32 ce_ImageList_GetImageCount(u32 h) { images_t *m = list_of(h); return m ? m->n : 0; }
 u32 ce_ImageList_SetImageCount(u32 h, u32 n) {
     images_t *m = list_of(h);
@@ -298,7 +299,7 @@ u32 ce_ImageList_Merge(u32 a, u32 i, u32 b, u32 k, int32_t dx, int32_t dy) {    
 u32 ce_ImageList_LoadImage(u32 instance, u32 name, int32_t cx, int32_t grow, u32 color, u32 type, u32 flags) {
     (void)type; (void)flags;                    /* IMAGE_BITMAP */
     if (instance == ~0u && name < 8) { cx = 16; color = 0xc0c0c0; }             /* HINST_COMMCTRL: IDB_STD_xxx, IDB_VIEW_xxx */
-    u32 bitmap = instance == ~0u ? icons_bitmap(name & 4 ? VIEW_ICONS : 0, name & 4 ? ICONS - VIEW_ICONS : VIEW_ICONS) : ce_LoadBitmapW(instance, name);
+    u32 bitmap = instance == ~0u ? icons_bitmap(name & 4 ? VIEW_ICONS : 0, name & 4 ? SHELL_ICONS - VIEW_ICONS : VIEW_ICONS) : ce_LoadBitmapW(instance, name);
     const bitmap_t *b = gwe_get(bitmap, OBJ_BITMAP);
     if (!b) return 0;
     u32 h = ce_ImageList_Create(cx > 0 ? cx : b->s.h, b->s.h, 1, cx > 0 ? b->s.w / cx : 4, grow);

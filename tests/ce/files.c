@@ -31,8 +31,10 @@ DWORD SetFilePointer(HANDLE, int, int *, DWORD);
 int SetEndOfFile(HANDLE);
 DWORD GetFileSize(HANDLE, DWORD *);
 int GetFileTime(HANDLE, FILETIME *, FILETIME *, FILETIME *);
+int SetFileTime(HANDLE, const FILETIME *, const FILETIME *, const FILETIME *);
 int CloseHandle(HANDLE);
 DWORD GetFileAttributesW(const WCHAR *);
+int SetFileAttributesW(const WCHAR *, DWORD);
 int DeleteFileW(const WCHAR *);
 int MoveFileW(const WCHAR *, const WCHAR *);
 int CopyFileW(const WCHAR *, const WCHAR *, int);
@@ -273,6 +275,25 @@ static void registry(void) {
     printf("this was run %u\n", runs);
 }
 
+static int written_at(const WCHAR *name, const FILETIME *t) {
+    FILETIME f = { 0, 0 };
+    HANDLE h = CreateFileW(name, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    int ok = h != NONE && GetFileTime(h, 0, 0, &f) && !CompareFileTime(&f, t) && !SetFileTime(h, 0, 0, t) && GetLastError() == 5;
+    CloseHandle(h);
+    return ok;
+}
+static void dates(void) {                       /* a card has two seconds in one */
+#define B DIR L"\\B.dat"
+    FILETIME t;
+    HANDLE h = CreateFileW(A, GENERIC_WRITE, 0, 0, OPEN_ALWAYS, 0, 0);
+    int ok = h != NONE && SystemTimeToFileTime(&(SYSTEMTIME){ 2001, 2, 2, 3, 4, 5, 6, 0 }, &t) && WriteFile(h, data, 1000, &n, 0) && SetFileTime(h, 0, 0, &t);
+    CloseHandle(h);
+    check("a file's date", ok && written_at(A, &t));
+    check("hidden, not to be written", SetFileAttributesW(A, 3) && GetFileAttributesW(A) == 3 && CreateFileW(A, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0) == NONE && GetLastError() == 5 && !DeleteFileW(A) && GetLastError() == 5);
+    check("a copy has both", CopyFileW(A, B, 0) && GetFileAttributesW(B) == 3 && written_at(B, &t));
+    check("and is a normal one again", SetFileAttributesW(B, 0x80) && GetFileAttributesW(B) == 0x80 && DeleteFileW(B) && SetFileAttributesW(A, 0x20) && SetFileAttributesW(DIR, 2) && GetFileAttributesW(DIR) == 0x12 && !SetFileAttributesW(B, 2) && GetLastError() == 2);
+}
+
 static void calendar(void) {
     static const struct { SYSTEMTIME s; FILETIME f; } known[] = {
         { { 1601, 1, 1, 1, 0, 0, 0, 0 }, { 0, 0 } }, { { 1970, 1, 4, 1, 0, 0, 0, 0 }, { 0xd53e8000, 0x019db1de } },
@@ -292,6 +313,7 @@ int WinMainCRTStartup(void) {
     files();
     streams();
     registry();
+    dates();
     calendar();
     static const WCHAR *const made[] = { A, DIR L"\\Второй файл.txt", DIR L"\\text.txt", DIR L"\\big", DIR L"\\out.txt" };
     int ok = 1;

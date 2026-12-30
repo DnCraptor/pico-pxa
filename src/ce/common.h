@@ -32,16 +32,21 @@ void *control_new(uint32_t h, uint32_t bytes);  /* zeros, at WM_CREATE */
 void control_free(uint32_t h);                  /* at WM_NCDESTROY */
 void *control_grown(void *list, uint32_t n, uint32_t *room, uint32_t bytes);    /* a list with room for one more; NULL: no memory, it stays */
 int32_t control_width(uint32_t hdc, const WCHAR *s);            /* in one line, & is no letter */
+static inline uint32_t control_font(uint32_t font) { return font ? font : ce_GetStockObject(13); }      /* for WM_GETFONT: SYSTEM_FONT; programs ask it for its size */
 void control_align(uint32_t h, int32_t height); /* a bar at the parent's upper or lower edge, by its CCS_xxx */
 uint32_t common_proc(uint32_t h, uint32_t message, uint32_t wparam, uint32_t lparam);           /* CCM_xxx, else DefWindowProc() */
 
 /* ---- imagelist.c ---- */
 
 void images_draw(uint32_t list, int32_t i, uint32_t hdc, int32_t x, int32_t y, uint32_t style); /* ILD_xxx */
+void images_keep(uint32_t list);                /* ImageList_Destroy leaves it alone */
 bool images_size(uint32_t list, int32_t *w, int32_t *h);                                        /* false: there is none */
 enum { ILD_TRANSPARENT = 1, ILD_BLEND25 = 2, ILD_BLEND50 = 4, ILD_GRAY = 0x10000 };             /* the last one is our own: what cannot be chosen */
 uint32_t ce_ImageList_Create(int32_t cx, int32_t cy, uint32_t flags, int32_t first, int32_t grow);
 uint32_t ce_ImageList_Destroy(uint32_t h);
+uint32_t ce_ImageList_ReplaceIcon(uint32_t h, uint32_t i, uint32_t icon);         /* i: ~0: one more */
+uint32_t ce_ImageList_GetIcon(uint32_t h, uint32_t i, uint32_t flags);
+uint32_t ce_DestroyIcon(uint32_t h);
 uint32_t ce_ImageList_Remove(uint32_t h, uint32_t i);
 uint32_t ce_ImageList_AddMasked(uint32_t h, uint32_t bitmap, uint32_t color);
 uint32_t ce_ImageList_GetImageCount(uint32_t h);
@@ -52,9 +57,16 @@ uint32_t ce_CreateCompatibleBitmap(uint32_t hdc, int32_t w, int32_t h);
 uint32_t ce_BitBlt(uint32_t hdc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t from, int32_t sx, int32_t sy, uint32_t rop);
 uint32_t ce_StretchBlt(uint32_t hdc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t from, int32_t sx, int32_t sy, int32_t sw, int32_t sh, uint32_t rop);
 uint32_t ce_CreateIconIndirect(uint32_t info);
-enum { ICONS = 27, VIEW_ICONS = 15 };           /* STD_xxx, then VIEW_xxx */
+enum { VIEW_ICONS = 15, SHELL_ICONS = 27, ICONS = 31 };         /* STD_xxx, then VIEW_xxx, then shell.c's */
 extern const uint64_t ce_icons[ICONS][15];      /* icons.c */
 uint32_t icons_bitmap(uint32_t first, uint32_t n);              /* of them, side by side; 0xc0c0c0 is nothing */
+
+/* ---- shell.c, launch.c ---- */
+
+bool shell_class(const WCHAR *key, const WCHAR *below, WCHAR *to, uint32_t cap);                /* a nameless value of HKEY_CLASSES_ROOT, a string */
+const WCHAR *shell_last(const WCHAR *s, WCHAR c);               /* where the last \\ is, or the last . of a file's name; NULL: nowhere */
+void launch_closes(void);                       /* the program has taken the WM_CLOSE with LAUNCH_CLOSE */
+enum { LAUNCH_CLOSE = 0x4c415543 };
 
 /* ---- menu.c: for bars of menus ---- */
 

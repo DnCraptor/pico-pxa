@@ -67,7 +67,7 @@ bool ce_module_at(uint32_t address);             /* the EXE or a DLL of its own 
  * cmdline: UTF-16, without the EXE's name, as CE has it */
 ce_error_t ce_process_init(const ce_module_t *exe, const WCHAR *path, const WCHAR *cmdline);
 /* Runs it on the stack [lo, hi) and returns its exit code; its files are closed then. */
-uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, const WCHAR *cmdline, uint32_t show);
+uint32_t ce_process_run(uint32_t stack_lo, uint32_t stack_hi, uint32_t show);
 
 /* UTF-16 and UTF-8. Both end `to` with a 0 and return the length without it, ~0: it was too long. */
 uint32_t ce_to_utf8(char *to, uint32_t cap, const WCHAR *s);
@@ -128,10 +128,17 @@ void ce_handles_close(void);
 
 /* ---- file.c, stdio.c, registry.c: on FatFs ---- */
 
+/* One program at a time: another one that it starts runs after it, see launch.c */
+enum { CE_ARGS = 260 };
+typedef struct { WCHAR path[CE_ARGS], args[CE_ARGS]; } ce_start_t;
+const WCHAR *ce_starts(const WCHAR *path, const WCHAR *args);   /* this one; its arguments, which stay */
+const ce_start_t *ce_next(void);                /* after its end: the next one, NULL: none */
+
 void ce_files_init(const char *folder);         /* the program's \, with a / at the end: "/PXA/" */
 void ce_name_of(WCHAR *to, uint32_t cap, const char *path);     /* what the program calls FatFs's `path` */
 enum { CE_PATH_BYTES = 3 * 260 + 40 };
 bool ce_file_at(const WCHAR *name, char path[CE_PATH_BYTES]);   /* and the other way round, if there is such a file */
+bool ce_find_file(const WCHAR *name, WCHAR where[260], char at[CE_PATH_BYTES]);         /* a program or DLL: beside the EXE, in \\Windows, in \\ */
 /* While the program stands still the card goes (another has it, or it is taken out), and is back:
  * its open files are closed, and opened again at the same place. One that is gone gives errors. */
 void ce_files_away(void);
@@ -144,6 +151,7 @@ void ce_registry_end(void);
 /* ---- time.c ---- */
 
 void ce_clock_set(const char *date, const char *time);  /* "Dec 29 2026", "01:23:45": __DATE__, __TIME__ */
+uint32_t ce_to_fat(uint64_t filetime);          /* FAT's date and time, the year 1980 to 2107 */
 uint32_t ce_fat_time(void);                     /* now, for FatFs's get_fattime() */
 uint64_t ce_from_fat(uint32_t date_time);       /* a FILETIME */
 

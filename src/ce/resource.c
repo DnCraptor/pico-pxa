@@ -4,6 +4,7 @@
  */
 #include <string.h>
 
+#include "ff.h"
 #include "gwe_api.h"
 
 typedef uint32_t u32;
@@ -29,7 +30,7 @@ static const uint8_t *below(const uint8_t *top, u32 size, const uint8_t *dir, u3
         bool same = any;
         if (e[0] >> 31 && s && !any) {
             const uint16_t *k = (const uint16_t *)(top + (e[0] & 0x7fffffff));
-            same = k[0] == ce_wide_length(s) && !ce_wide_compare((const WCHAR *)k + 1, s, k[0]);
+            same = (u32)((const uint8_t *)(k + 1 + k[0]) - top) <= size && k[0] == ce_wide_length(s) && !ce_wide_compare((const WCHAR *)k + 1, s, k[0]);
         } else if (!(e[0] >> 31) && !s && !any) same = e[0] == name;
         if (same && (e[1] & 0x7fffffff) < size) return top + (e[1] & 0x7fffffff);
     }
@@ -94,6 +95,7 @@ static u32 icon_from(const void *data, u32 size) {              /* a DIB with tw
     u32 head[10], bytes = size;
     if (size < 40) return 0;
     memcpy(head, data, 40);
+    if (head[0] != 40 || (int32_t)head[1] <= 0 || (int32_t)head[1] > 256 || (int32_t)head[2] <= 0 || (int32_t)head[2] > 512) return 0;       /* a PNG, or worse */
     uint8_t *dib = plat_alloc(bytes, 8);
     if (!dib) return 0;
     memcpy(dib, data, bytes);
@@ -107,18 +109,76 @@ static u32 icon_from(const void *data, u32 size) {              /* a DIB with tw
     plat_free(dib);
     return color && mask ? new_icon((icon_t){ .shape = 1, .w = w, .hh = h, .color = color, .mask = mask }) : 0;
 }
-static u32 load_icon(u32 module, u32 name, int32_t want) {      /* of a group the one that fits best */
-    u32 size = 0, id = 0, best = ~0u;
-    const uint8_t *g = resource_load(module, name, RT_GROUP_ICON, &size);
-    if (!g) return 0;
+static u32 best_of(const uint8_t *g, u32 size, int32_t want) {  /* of a group the one that fits best: its number */
+    u32 id = 0, best = ~0u;
     for (u32 i = 0; i < *(const uint16_t *)(g + 4) && 6 + (i + 1) * 14 <= size; i++) {
         const uint8_t *e = g + 6 + i * 14;
         int32_t w = e[0] ? e[0] : 256, off = w - want;
         u32 bad = (u32)(off < 0 ? -off * 2 : off) * 64 + (32 - e[6]);
         if (bad < best) { best = bad; id = e[12] | (u32)e[13] << 8; }
     }
-    const void *p = resource_load(module, id, RT_ICON, &size);
+    return id;
+}
+static u32 load_icon(u32 module, u32 name, int32_t want) {
+    u32 size = 0;
+    const uint8_t *g = resource_load(module, name, RT_GROUP_ICON, &size);
+    const void *p = g ? resource_load(module, best_of(g, size, want), RT_ICON, &size) : NULL;
     return p ? icon_from(p, size) : 0;
+}
+
+/* The same from a file. Its directory of resources is read at once, an icon then from where it is */
+typedef struct { FIL f; u32 rva, bytes, n; struct { u32 size, rva, raw_size, raw; } part[32]; uint8_t top[32768]; } file_t;
+static bool read_at(file_t *k, u32 at, void *to, u32 n) { UINT got = 0; return f_lseek(&k->f, at) == FR_OK && f_read(&k->f, to, n, &got) == FR_OK && got == n; }
+static u32 raw_of(const file_t *k, u32 rva, u32 n) {
+    for (u32 i = 0; i < k->n; i++) if (rva - k->part[i].rva < k->part[i].raw_size && n <= k->part[i].raw_size - (rva - k->part[i].rva)) return k->part[i].raw + rva - k->part[i].rva;
+    return 0;
+}
+static bool open_directory(file_t *k) {
+    uint8_t h[248];                             /* "PE", the header, the optional header of 32 bits */
+    u32 pe = 0;
+    if (!read_at(k, 0, h, 64) || h[0] != 'M' || h[1] != 'Z') return false;
+    memcpy(&pe, h + 60, 4);
+    if (!read_at(k, pe, h, sizeof h) || memcmp(h, "PE\0", 4) || h[24] != 0x0b || h[25] != 1) return false;
+    memcpy(&k->rva, h + 24 + 96 + 16, 4);       /* the third directory */
+    memcpy(&k->bytes, h + 24 + 96 + 20, 4);
+    const u32 n = h[6] | (u32)h[7] << 8, first = pe + 24 + (h[20] | (u32)h[21] << 8);
+    for (k->n = 0; k->n < n && k->n < 32; k->n++) { uint8_t s[40]; if (!read_at(k, first + k->n * 40, s, 40)) return false; memcpy(&k->part[k->n], s + 8, 16); }
+    if (k->bytes > sizeof k->top) k->bytes = sizeof k->top;
+    const u32 at = k->rva && k->bytes >= 16 ? raw_of(k, k->rva, k->bytes) : 0;
+    return at && read_at(k, at, k->top, k->bytes);
+}
+static void *read_resource(file_t *k, const uint8_t *d, u32 *size) {            /* d: its name's place in the directory */
+    entry_t e;
+    if (!d || !(d = below(k->top, k->bytes, d, 0, true)) || (u32)(d - k->top) + sizeof e > k->bytes) return NULL;
+    memcpy(&e, d, sizeof e);
+    const u32 at = e.size && e.size <= 0x50000 ? raw_of(k, e.rva, e.size) : 0;
+    void *p = at ? plat_alloc(e.size, 8) : NULL;
+    if (p && !read_at(k, at, p, e.size)) { plat_free(p); p = NULL; }
+    *size = e.size;
+    return p;
+}
+u32 resource_file_icon(const char *path, int32_t index, int32_t want, u32 *count) {
+    file_t *k = plat_alloc(sizeof *k, 8);
+    u32 h = 0, size = 0;
+    if (!k) return 0;
+    if (f_open(&k->f, path, FA_READ) == FR_OK) {
+        const uint8_t *groups = open_directory(k) ? below(k->top, k->bytes, k->top, RT_GROUP_ICON, false) : NULL;
+        if (groups && (u32)(groups - k->top) + 16 <= k->bytes) {
+            u32 n = *(const uint16_t *)(groups + 12) + *(const uint16_t *)(groups + 14), to = 0;
+            if (count) *count = n;
+            if (index >= 0 && (u32)index < n && (u32)(groups - k->top) + 24 + (u32)index * 8 <= k->bytes) to = ((const u32 *)(groups + 16))[index * 2 + 1] & 0x7fffffff;
+            const uint8_t *d = index < 0 ? below(k->top, k->bytes, groups, (u32)-index, false) : to && to < k->bytes ? k->top + to : NULL;
+            uint8_t *g = want ? read_resource(k, d, &size) : NULL;
+            const u32 id = g && size >= 6 ? best_of(g, size, want) : 0;
+            const uint8_t *all = id ? below(k->top, k->bytes, k->top, RT_ICON, false) : NULL;
+            void *p = all ? read_resource(k, below(k->top, k->bytes, all, id, false), &size) : NULL;
+            if (p) { h = icon_from(p, size); plat_free(p); }
+            if (g) plat_free(g);
+        }
+        f_close(&k->f);
+    }
+    plat_free(k);
+    return h;
 }
 /* The system's own ones, IDI_APPLICATION on: a window; a cross, a question mark, an exclamation mark, an i */
 static u32 own_icon(u32 which) {

@@ -20,7 +20,7 @@ if [ "$MODE" = pxa ]; then
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
     exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c
-    exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c
+    exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c; exe shell --rc ce/shell.rc ce/shell.c
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
 fi
@@ -36,7 +36,7 @@ X="../src/xlat/xlat.c ../src/xlat/xlat_interp.c ../src/xlat/xlat_rt.S m33/start.
 I="-I../src/xlat -I../src/ce -Im33 -DARENA_KB=${ARENA_KB:-160} ${DEFS:-}"
 build_elf() { $M $I -T m33/link.ld m33/elf.c $X -o "$B/xlat.elf" -lc -lgcc; }
 FAT=../frank-sdk/drivers/storage/fatfs                  # git submodule update --init
-build_fat() { $M -w -c $FAT/ff.c -o "$B/ff.o"; $M -w -c $FAT/ffunicode.c -o "$B/ffunicode.o"; }
+build_fat() { $M -w -DFF_USE_CHMOD=1 -c $FAT/ff.c -o "$B/ff.o"; $M -w -c $FAT/ffunicode.c -o "$B/ffunicode.o"; }
 build_ce() { $M $I $2 -isystem $FAT -DBLOCK_TEST -DCE_MAP_FROM=65536 -DCE_ROM_LEAST=65536 -T m33/link.ld m33/ce.c $X ../src/ce/*.c "$B/ff.o" "$B/ffunicode.o" -o "$B/$1.elf" -lm -lc -lgcc; }
 
 m33() { # harness program [arguments, "" for none]
@@ -143,6 +143,12 @@ one_dll() { # name harness [--reloc] [--thumb]: with its DLLs on the card; the p
         grep -q '^that is alpha.dll + 1' "$B/$1-fault.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1-normal.out")"
     else echo "FAIL $1"; grep -v ': ok' "$B/$1-normal.out" "$B/$1-quit.out"; cat "$B/$1-fault.out"; return 1; fi
 }
+one_shell() { # name harness [--reloc] [--thumb]: it starts itself three times
+    local d="$B/$1"; mkdir -p "$d"
+    python3 ../tools/cepe.py -o "$d/shell.exe" "${@:3}" --rc ce/shell.rc ce/shell.c && realpath "$d/shell.exe" > "$d/shell.exe.card" && truncate -s 0 "$d/shell.exe.img" && truncate -s 2M "$d/shell.exe.img" && timeout 60 bash -c "m33 $2 '$d/shell.exe' ''" > "$B/$1.out" 2>&1 || true
+    if [ "$(grep -a '^exit code\|^\[next\]\|WRONG' "$B/$1.out" | tr -d '\r' | paste -sd,)" = 'exit code 0,[next] \shell.exe opened "\a shell test.pxt",exit code 0,[next] \Storage Card\PXA\test.exe ,exit code 0,[next] \Storage Card\PXA\shell.exe last,exit code 0' ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"
+    else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
 one_wave() { # name harness [--reloc]: what it says itself, and what was heard
     rm -f "$B/$1.exe.wav"; touch "$B/$1.exe.wav"
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/wave.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
@@ -161,7 +167,7 @@ one_fault() { # name [--thumb]: the program ends, its file is closed, and the ne
     if grep '^the last\|^exit' "$B/$1.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/$1.got"; then echo "ok   $1  $(grep -c '^fault: ' "$B/$1.out") faults"
     else echo "FAIL $1"; cat "$B/$1.got" "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_common one_dll one_wave
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_common one_dll one_wave one_shell
 export B G LOW HIGH CASES
 { echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
@@ -169,6 +175,7 @@ export B G LOW HIGH CASES
   echo one_dialog dialog ce; echo one_dialog dialog-hard hard; echo one_dialog dialog-hard-moved hard --reloc
   echo one_common common ce; echo one_common common-hard hard; echo one_common common-hard-moved hard --reloc
   echo one_dll dll ce; echo one_dll dll-hard hard; echo one_dll dll-hard-moved hard --reloc
+  echo one_shell shell ce; echo one_shell shell-hard hard --reloc; echo one_shell shell-thumb hard --thumb
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
   echo one_threads code ce; echo one_threads code-hard hard --reloc; echo one_threads code-thumb hard --thumb

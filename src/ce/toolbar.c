@@ -394,7 +394,7 @@ static u32 add_images(toolbar_t *t, u32 n, u32 instance, u32 id) {              
     bool ours = false;
     if (instance == ~0u) {                      /* HINST_COMMCTRL */
         bool view = (id & ~1u) == 4;
-        n = view ? ICONS - VIEW_ICONS : (id & ~1u) == 0 ? VIEW_ICONS : 5;
+        n = view ? SHELL_ICONS - VIEW_ICONS : (id & ~1u) == 0 ? VIEW_ICONS : 5;
         bitmap = icons_bitmap(view ? VIEW_ICONS : 0, n);
         ours = true;
     } else if (instance) { bitmap = ce_LoadBitmapW(instance, id); ours = true; }
@@ -503,7 +503,7 @@ u32 toolbar_proc(u32 h, u32 message, u32 wparam, u32 lparam) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: control_paint(h, wparam, toolbar_draw); return 0;
     case WM_SETFONT: t->font = gwe_get(wparam, OBJ_FONT) ? wparam : 0; place_all(h); return 0;
-    case WM_GETFONT: return t->font;
+    case WM_GETFONT: return control_font(t->font);
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: press(h, (int16_t)lparam, (int16_t)(lparam >> 16)); return 0;
     case WM_MOUSEMOVE:
         if (t->held == -1) return 0;

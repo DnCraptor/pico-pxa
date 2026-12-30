@@ -1,5 +1,6 @@
 /*
- * pico-pxa: the pictures that commctrl.dll has for tool bars: IDB_STD_xxx, IDB_VIEW_xxx. Own drawings.
+ * pico-pxa: the pictures that commctrl.dll has for tool bars: IDB_STD_xxx, IDB_VIEW_xxx; then those of
+ * the shell's own icons. Own drawings.
  * SPDX-License-Identifier: MIT
  *
  * A digit is a dot: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 olive, 7 nothing, 8 grey,
@@ -90,5 +91,17 @@ const uint64_t ce_icons[ICONS][15] = {
     {   /* VIEW_NEWFOLDER */
         R(7777777777707777), R(7777777770707077), R(7700007777070777), R(70fefe0700070007), R(7000000000070777), R(70efefefef707077), R(70fefefefef07777), R(70efefefefefe077),
         R(70fefefefefef077), R(70efefefefefe077), R(70fefefefefef077), R(70efefefefefe077), R(7000000000000077), R(7777777777777777), R(7777777777777777) },
+    {   /* a file */
+        R(7777777777777777), R(7700000000077777), R(770fffffff007777), R(770fffffff0f0777), R(770f88888f000077), R(770fffffffff0777), R(770f8888888f0777), R(770fffffffff0777),
+        R(770f8888888f0777), R(770fffffffff0777), R(770f8888888f0777), R(770fffffffff0777), R(770fffffffff0777), R(7700000000000777), R(7777777777777777) },
+    {   /* a folder */
+        R(7777777777777777), R(7777777777777777), R(7700000777777777), R(70efefe077777777), R(7066666600000077), R(70effffffffff607), R(70fefefefefef607), R(70efefefefefe607),
+        R(70fefefefefef607), R(70efefefefefe607), R(70fefefefefef607), R(7066666666666607), R(7700000000000077), R(7777777777777777), R(7777777777777777) },
+    {   /* a program */
+        R(7777777777777777), R(7700000000000077), R(7088888888888807), R(7019999999990f07), R(7011111111111107), R(7000000000000007), R(70ffffffffffff07), R(70f999fccccfff07),
+        R(70f999fccccfff07), R(70f999fccccfff07), R(70fffffffff3ff07), R(70f22222ff333f07), R(70f22222f3333307), R(7000000000000007), R(7777777777777777) },
+    {   /* a card */
+        R(7777777777777777), R(7770000000077777), R(7770999999907777), R(77709e0e0e990777), R(77709e0e0e999077), R(7770999999999077), R(7770ffffffff9077), R(7770f111111f9077),
+        R(7770ffffffff9077), R(7770f11111ff9077), R(7770ffffffff9077), R(7770999999999077), R(7770999999999077), R(7770000000000077), R(7777777777777777) },
 };
 #undef R

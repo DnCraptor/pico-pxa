@@ -1,0 +1,25 @@
+/* pico-pxa: the resources of shell.exe: an icon, blue at 32x32, red at 16x16, its upper half transparent. SPDX-License-Identifier: MIT */
+#define FULL 0xffffffffL
+#define FOUR 0L, 0L, 0L, 0L
+#define FOUR_FULL FULL, FULL, FULL, FULL
+
+7 14                                            /* a group of icons */
+BEGIN
+    0, 1, 2,
+    0x2020, 2, 1, 1, 304L, 1,
+    0x1010, 2, 1, 1, 176L, 2
+END
+1 3                                             /* one bit per pixel; rows from below: the colours, then what is transparent */
+BEGIN
+    40L, 32L, 64L, 1, 1, 0L, 256L, 0L, 0L, 2L, 0L,
+    0L, 0x0000ffL,                               /* black; 0x00rrggbb */
+    FOUR_FULL, FOUR_FULL, FOUR_FULL, FOUR_FULL, FOUR, FOUR, FOUR, FOUR,
+    FOUR, FOUR, FOUR, FOUR, FOUR_FULL, FOUR_FULL, FOUR_FULL, FOUR_FULL
+END
+2 3
+BEGIN
+    40L, 16L, 32L, 1, 1, 0L, 128L, 0L, 0L, 2L, 0L,
+    0L, 0xff0000L,
+    FOUR_FULL, FOUR_FULL, FOUR, FOUR,
+    FOUR, FOUR, FOUR_FULL, FOUR_FULL
+END

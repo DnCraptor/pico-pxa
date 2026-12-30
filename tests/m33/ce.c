@@ -269,6 +269,7 @@ static void card_fill(const char *program) {
         UINT put;
         if (to) *to++ = 0;
         else strcat(strcpy(to = name, "/PXA/"), last ? last + 1 : s);
+        for (char *p = strchr(to + 1, '/'); p; p = strchr(p + 1, '/')) { *p = 0; f_mkdir(to); *p = '/'; }     /* its folders */
         a[0] = (uint32_t)(uintptr_t)s; a[2] = strlen(s);
         if ((f = semihost(1, a)) == ~0u || f_open(&out, to, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { sayf("card: %s, %s\n", s, to); quit(2); }
         r[0] = f; r[1] = (uint32_t)(uintptr_t)buf; r[2] = sizeof buf;
@@ -371,6 +372,45 @@ static bool faults;
 bool fault_ends(uint32_t *frame, uint32_t *r4_11, uint32_t exc) { return faults = ce_fault(frame, r4_11, exc, &fault); }
 void undefined_ends(void) { xlat_exit((uint32_t)CE_ILLEGAL_INSTRUCTION); }
 
+static WCHAR own[40];                           /* the file from the command line */
+static bool card_read(void *f, uint32_t off, void *to, uint32_t n) { UINT got = 0; return f_lseek(f, off) == FR_OK && f_read(f, to, n, &got) == FR_OK && got == n; }
+static void run(void *file, bool (*read)(void *, uint32_t, void *, uint32_t), const WCHAR *path, const WCHAR *args) {
+    static uint32_t rom_block[CE_ROM_BLOCK / 4];
+    ce_missing_init();
+    ce_loader_t l = { CE_PROGRAM, file, read, plat_alloc, plat_free, rom, rom_write, rom_block };
+    ce_module_t m;
+    faults = false;
+    memset((void *)(uintptr_t)FLASH_LO, 0xff, FLASH_HI - FLASH_LO);
+    ce_error_t e = ce_load(&l, &m);
+    if (e == CE_OK && m.rom) {                          /* the second time nothing is written */
+        uint32_t n = rom_blocks;
+        e = ce_load(&l, &m);
+        sayf("[ce] %x bytes in flash, %u blocks written, then %u\n", m.rom, n, rom_blocks - n);
+        if (rom_blocks != n || n != m.rom >> 16) quit(5);
+    }
+    rom_blocks = 0;
+    if (read == card_read) f_close(file);
+    uint32_t rom_sum = sum(m.host, m.host + m.rom);
+    if (e == CE_OK) e = ce_process_init(&m, path, args);
+    if (e != CE_OK) { sayf("cannot load: %u\n", e); quit(2); }
+    sayf("[ce] at %x, for the program %x, %x bytes, entry %x, %u imports missing\n", m.host, m.base, m.size, m.entry, ce_missing_imports);
+#ifdef XLAT_SWEEP
+    sweep(&m);
+    stats();
+    quit(0);
+#endif
+    xlat_set_code(FLASH_LO, HEAP_HI);
+    uint32_t stack_bytes = ce_stack_size(m.stack), stack = (uint32_t)(uintptr_t)plat_alloc(stack_bytes, 8);
+    if (!stack) { say("no memory for the stack\n"); quit(2); }
+    uint32_t code = ce_process_run(stack, stack + stack_bytes, 5);
+    if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
+    char where[80];
+    if (faults && ce_where(fault.guest, where, sizeof where)) sayf("that is %s\n", where);
+    if (sum(m.host, m.host + m.rom) != rom_sum) { sayf("the flash was written to\n"); quit(5); }
+    sayf("[ce] at most %u of %u KB in use\n", most >> 10, (HEAP_HI - HEAP_LO) >> 10);
+    sayf("exit code %u\n", code);
+}
+
 int main(void) {
     const char *rest, *name = host_argument(&rest);
     uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a);
@@ -381,49 +421,32 @@ int main(void) {
     heap_init();
     xlat_init(arena, sizeof arena);
     xlat_set_native((uint32_t)(uintptr_t)__code_start, (uint32_t)(uintptr_t)__code_end);
-    ce_missing_init();
-    static uint32_t rom_block[CE_ROM_BLOCK / 4];
-    ce_loader_t l = { CE_PROGRAM, (void *)(uintptr_t)f, file_read, plat_alloc, plat_free, rom, rom_write, rom_block };
-    ce_module_t m;
-    memset((void *)(uintptr_t)FLASH_LO, 0xff, FLASH_HI - FLASH_LO);
-    ce_error_t e = ce_load(&l, &m);
-    if (e == CE_OK && m.rom) {                          /* the second time nothing is written */
-        uint32_t n = rom_blocks;
-        e = ce_load(&l, &m);
-        sayf("[ce] %x bytes in flash, %u blocks written, then %u\n", m.rom, n, rom_blocks - n);
-        if (rom_blocks != n || n != m.rom >> 16) quit(5);
-    }
-    uint32_t rom_sum = sum(m.host, m.host + m.rom);
     static WCHAR args[200];
     ce_to_utf16(args, 200, rest ? rest : "one two");
-    WCHAR path[40];
     ce_files_init("/PXA/");
-    ce_name_of(path, 40, "/PXA/test.exe");
+    ce_name_of(own, 40, "/PXA/test.exe");
     ce_clock_set("Dec 29 2026", "12:34:56");
-    if (e == CE_OK) e = ce_process_init(&m, path, args);
-    if (e != CE_OK) { sayf("cannot load: %u\n", e); quit(2); }
-    sayf("[ce] at %x, for the program %x, %x bytes, entry %x, %u imports missing\n", m.host, m.base, m.size, m.entry, ce_missing_imports);
-
     host_init();
-#ifdef XLAT_SWEEP
-    sweep(&m);
-    stats();
-    quit(0);
-#endif
-    xlat_set_code(FLASH_LO, HEAP_HI);
-    uint32_t stack_bytes = ce_stack_size(m.stack), stack = (uint32_t)(uintptr_t)plat_alloc(stack_bytes, 8);
-    if (!stack) { say("no memory for the stack\n"); quit(2); }
     sound_start(name);
-    uint32_t code = ce_process_run(stack, stack + stack_bytes, args, 5);
+    run((void *)(uintptr_t)f, file_read, own, args);
+    for (const ce_start_t *s; (s = ce_next()); ) {      /* what it has started, and back */
+        static FIL file;
+        static char path[CE_PATH_BYTES];
+        const bool back = !ce_wide_compare(s->path, own, ~0u), there = !back && ce_file_at(s->path, path) && f_open(&file, path, FA_READ) == FR_OK;
+        char what[100], with[100];
+        ce_to_utf8(what, sizeof what, s->path);
+        ce_to_utf8(with, sizeof with, s->args);
+        sayf("\n[next] %s %s\n", what, with);
+        if (!back && !there) { say("it is not there\n"); continue; }
+        heap_init();
+        xlat_set_low(0, 0, 0);
+        xlat_clear_const();
+        xlat_flush();
+        run(back ? (void *)(uintptr_t)f : (void *)&file, back ? file_read : card_read, s->path, s->args);
+    }
     sound_end();
-    if (faults) sayf("fault: address %x, cfsr %x, program at %x, r0 %x, sp %x\n", fault.address, fault.cfsr, fault.guest, fault.r[0], fault.r[13]);
-    char where[80];
-    if (faults && ce_where(fault.guest, where, sizeof where)) sayf("that is %s\n", where);
     card_close();
-    if (sum(m.host, m.host + m.rom) != rom_sum) { sayf("the flash was written to\n"); quit(5); }
-    sayf("[ce] at most %u of %u KB in use\n", most >> 10, (HEAP_HI - HEAP_LO) >> 10);
     if (n_paused) sayf("[xlat] %u pauses\n", n_paused);
-    sayf("exit code %u\n", code);
     extern uint32_t block_passed;
     if (block_passed) sayf("[xlat] %u copies went past the cache\n", block_passed);
     stats();

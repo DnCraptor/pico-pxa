@@ -563,16 +563,17 @@ u32 ce_TerminateThread(u32 h, u32 code) {
     if (o->thread) end(o->thread, code);
     return 1;
 }
-void ce_TerminateProcess(u32 process, u32 code) { (void)process; ce_process_exit(code); }
+u32 ce_TerminateProcess(u32 process, u32 code) { if (!object(process, EVENT)) ce_process_exit(code); return 1; }       /* an event: see CreateProcessW() */
 u32 ce_GetExitCodeThread(u32 h, u32 code) {
     object_t *o = object(h, THREAD);
     if (o) *G(u32, code) = o->count;
     return o != NULL;
 }
 u32 ce_GetExitCodeProcess(u32 h, u32 code) {
-    object_t *o = object(h, PROCESS);
-    if (o) *G(u32, code) = STILL_ACTIVE;
-    return o != NULL;
+    object_t *o = object(h, FREE);
+    if (!o || (o->type != PROCESS && o->type != EVENT)) return 0;
+    *G(u32, code) = o->type == PROCESS ? STILL_ACTIVE : 0;      /* an event: see CreateProcessW() */
+    return 1;
 }
 
 static ce_thread_t *thread(u32 h) {

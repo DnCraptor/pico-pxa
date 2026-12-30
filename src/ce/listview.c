@@ -274,8 +274,12 @@ static void arrange(u32 h) {
 static void scroll_to(u32 h, int32_t top, int32_t left) {
     view_t *v = data(h);
     const u32 k = kind(h);
+    rect_t in = inside(h), old = { 0 };         /* old: what is not painted yet, all of it or a part that belongs to the old place */
+    ce_GetUpdateRect(h, P(&old), 0);
+    const bool all = old.l <= in.l && old.t <= in.t && old.r >= in.r && old.b >= in.b;
+    if (!v->quiet && !all) ce_UpdateWindow(h);
+    if (!(v = data(h))) return;
     const int32_t was_top = v->top, was_left = v->left;
-    rect_t in = inside(h);
     v->top = top;
     v->left = left;
     v->busy = false;
@@ -283,8 +287,8 @@ static void scroll_to(u32 h, int32_t top, int32_t left) {
     if (!(v = data(h)) || v->quiet) return;
     int32_t dx = (was_left - v->left) * (k == LIST ? v->wide : 1), dy = (was_top - v->top) * (k == REPORT ? v->line : 1);
     if (!dx && !dy) return;
-    if (dx && dy) redraw_all(h);
-    else { ce_UpdateWindow(h); if (data(h)) ce_ScrollWindowEx(h, dx, dy, P(&in), P(&in), 0, 0, 2); }             /* SW_INVALIDATE */
+    if (all || (dx && dy)) redraw_all(h);
+    else ce_ScrollWindowEx(h, dx, dy, P(&in), P(&in), 0, 0, 2);         /* SW_INVALIDATE */
     ce_UpdateWindow(h);
 }
 static void into_view(u32 h, int32_t i) {
@@ -1066,7 +1070,7 @@ u32 listview_proc(u32 h, u32 message, u32 wparam, u32 lparam) {
         return 0;
     case WM_STYLECHANGED: { const u32 *s = G(const u32, lparam); if (wparam == (u32)-16 && (s[0] ^ s[1]) & (3 | LVS_NOCOLUMNHEADER)) new_view(h); return 0; }    /* GWL_STYLE */
     case WM_SETFONT: v->font = gwe_get(wparam, OBJ_FONT) ? wparam : 0; v->sy = 0; if (v->header) gwe_send(v->header, WM_SETFONT, wparam, 0); measure(h); place_header(h); arrange(h); redraw_all(h); return 0;
-    case WM_GETFONT: return v->font;
+    case WM_GETFONT: return control_font(v->font);
     case WM_SETREDRAW: v->quiet = !wparam; if (wparam) { redraw_all(h); arrange(h); } return 0;
     case WM_SETFOCUS: case WM_KILLFOCUS:
         if (message == WM_KILLFOCUS) ce_KillTimer(h, TIMER_EDIT);

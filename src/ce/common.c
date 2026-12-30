@@ -208,7 +208,7 @@ u32 status_proc(u32 h, u32 message, u32 wparam, u32 lparam) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: control_paint(h, wparam, status_draw); return 0;
     case WM_SETFONT: s->font = gwe_get(wparam, OBJ_FONT) ? wparam : 0; control_align(h, status_height(h, s)); if (lparam) control_redraw(h); return 0;
-    case WM_GETFONT: return s->font;
+    case WM_GETFONT: return control_font(s->font);
     case WM_SETTEXT: wparam = 0; message = SB_SETTEXTW;
         /* fall through */
     case SB_SETTEXTW: {

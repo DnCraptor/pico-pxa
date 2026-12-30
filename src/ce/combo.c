@@ -202,8 +202,8 @@ static bool create(u32 h, u32 id, u32 instance) {
     c->busy = true;
     w->extra[0] = P(c);
     w->style &= ~(u32)(WS_HSCROLL | WS_BORDER);                 /* the edge is drawn with the rest */
+    if (!kind(w)) w->style |= CBS_DROPDOWN;     /* CE has no simple ones; those that ask for one get it */
     u32 s = w->style, bar = s & WS_VSCROLL, simple = kind(w) == CBS_SIMPLE;
-    if (!(s & 3)) w->style |= CBS_SIMPLE;
     w->style &= ~(u32)WS_VSCROLL;
     ce_SetWindowPos(h, 0, 0, 0, 0, 0, 0x37);    /* FRAMECHANGED */
     measure(h);

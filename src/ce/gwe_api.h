@@ -70,6 +70,7 @@ uint32_t ce_LocalSize(uint32_t p);
 /* scroll.c */
 uint32_t ce_SetScrollInfo(uint32_t h, uint32_t which, uint32_t info, uint32_t redraw);
 uint32_t ce_GetScrollInfo(uint32_t h, uint32_t which, uint32_t info);
+uint32_t ce_GetUpdateRect(uint32_t h, uint32_t rect, uint32_t erase);
 uint32_t ce_ScrollWindowEx(uint32_t h, int32_t dx, int32_t dy, uint32_t scroll, uint32_t clip, uint32_t rgn, uint32_t rect, uint32_t flags);
 /* caret.c */
 uint32_t ce_CreateCaret(uint32_t h, uint32_t bitmap, int32_t w, int32_t hh);

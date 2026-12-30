@@ -230,9 +230,10 @@ static void cmd_type(const char *path) {
     f_close(&f);
 }
 
+static void run(const char *path, const WCHAR *args);
 static void cmd_run(const char *line) {
-    char path[128];                             /* maybe in quotes; without a folder: in /PXA */
-    WCHAR wpath[sizeof path], args[128];
+    char path[CE_PATH_BYTES];                   /* maybe in quotes; without a folder: in /PXA */
+    WCHAR args[128];
     bool quoted = *line == '"';
     line += quoted;
     uint32_t n = strcspn(line, quoted ? "\"" : " "), i;
@@ -243,21 +244,27 @@ static void cmd_run(const char *line) {
     memcpy(path + dir, line, n);
     path[dir + n] = 0;
     ce_files_init(card_folder);
-    ce_name_of(wpath, count_of(wpath), path);
     line += n + (quoted && line[n]);
     line += strspn(line, " ");
     for (i = 0; line[i] && i < count_of(args) - 1; i++) args[i] = (uint8_t)line[i];
     args[i] = 0;
-
+    run(path, args);
+    for (const ce_start_t *s; (s = ce_next()); ) if (card_state == CARD_HERE && ce_file_at(s->path, path)) run(path, s->args);        /* what it has started, and back */
+}
+static void run(const char *path, const WCHAR *args) {
     static FIL f;
+    WCHAR wpath[CE_ARGS];
+    ce_name_of(wpath, count_of(wpath), path);
     FRESULT r = f_open(&f, path, FA_READ);
     if (r != FR_OK) {
         if (r != FR_NO_FILE) { printf("%s: %s (%d)\n", path, r == FR_NO_PATH ? "no such folder" : "cannot open", r); return; }
-        char *name = strrchr(path, '/');        /* there is one: card_folder's or its own */
+        const char *name = strrchr(path, '/');  /* there is one: card_folder's or its own */
         if (!name) { printf("no %s\n", path); return; }
-        printf("no %s in %.*s; the programs there:\n", name + 1, (int)(name + 1 - path), path);
-        name[name == path || name[-1] == ':'] = 0;
-        if (!list(path, true)) printf("none\n");
+        const int n = (int)(name - path);
+        char folder[128];
+        printf("no %s in %.*s; the programs there:\n", name + 1, n + 1, path);
+        snprintf(folder, sizeof folder, "%.*s", n + (!n || path[n - 1] == ':'), path);
+        if (!list(folder, true)) printf("none\n");
         return;
     }
     memory_reset();
@@ -286,7 +293,7 @@ static void cmd_run(const char *line) {
         mpu_on(true);
         sound_run(true);
         uint32_t t0 = time_us_32();
-        uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + stack_bytes, args, 5);
+        uint32_t code = ce_process_run((uint32_t)(uintptr_t)stack, (uint32_t)(uintptr_t)stack + stack_bytes, 5);
         t0 = time_us_32() - t0;
         sound_run(false);
         mpu_on(false);

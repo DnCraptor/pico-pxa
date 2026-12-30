@@ -121,6 +121,10 @@ int32_t gdi_text_width(dc_t *d, const WCHAR *s, uint32_t n);
 int32_t gdi_text_height(dc_t *d);
 
 void resources_end(void);
+/* An icon out of a file that is a program or a DLL: the index-th one, < 0: the one with that number; want: how large.
+ * count: how many there are. 0: there is none */
+uint32_t resource_file_icon(const char *path, int32_t index, int32_t want, uint32_t *count);
+void shell_icons_end(void);                     /* shell.c */
 const void *resource_load(uint32_t module, uint32_t name, uint32_t type, uint32_t *size);  /* NULL and the error */
 
 /* ---- window.c ---- */

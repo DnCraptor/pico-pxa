@@ -102,7 +102,7 @@ static bool file_read(void *file, uint32_t off, void *to, uint32_t n) {
     return f_lseek(file, off) == FR_OK && f_read(file, to, n, &got) == FR_OK && got == n;
 }
 /* Where a DLL's file is: beside the EXE, in \Windows, in \ ; one with a path only there */
-static bool find_file(const WCHAR *name, WCHAR where[MAX_PATH], char at[CE_PATH_BYTES]) {
+bool ce_find_file(const WCHAR *name, WCHAR where[MAX_PATH], char at[CE_PATH_BYTES]) {
     bool path = *name == '\\' || *name == '/';
     const struct { const WCHAR *s; u32 n; } folders[] = { { exe_path, folder(exe_path) }, { u"\\Windows\\", 9 }, { u"\\", 1 } };
     for (u32 i = 0; i < (path ? 1 : 3); i++) {
@@ -120,7 +120,7 @@ static module_t *load(const WCHAR *name, bool data) {
     char at[CE_PATH_BYTES];
     module_t *m = named(name, data);
     if (m && m->pe.host && !(sweeping && !m->wanted)) return m;
-    if (m || !find_file(name, where, at)) { fail(ERROR_MOD_NOT_FOUND); return NULL; }
+    if (m || !ce_find_file(name, where, at)) { fail(ERROR_MOD_NOT_FOUND); return NULL; }
 
     u32 bytes = (ce_wide_length(where) + 1) * sizeof *where;
     FIL *f = plat_alloc(sizeof *f, 8);

@@ -266,9 +266,24 @@ u32 ce_GetFileTime(u32 h, u32 made, u32 used, u32 written) {
     if (written) times(written, &fi, 1);
     return 1;
 }
-/* murr's FatFs is built without f_utime and f_chmod: what these two are given is not kept */
-u32 ce_SetFileTime(u32 h, u32 made, u32 used, u32 written) { (void)made; (void)used; (void)written; return file(h) != NULL; }
-u32 ce_SetFileAttributesW(u32 name, u32 a) { char path[CE_PATH_BYTES]; FILINFO fi; (void)a; return look(G(WCHAR, name), path, &fi); }
+u32 ce_SetFileTime(u32 h, u32 made, u32 used, u32 written) {
+    file_t *f = file(h);
+    FILINFO fi;
+    (void)made; (void)used;
+    if (!f) return 0;
+    if (!(f->access & CE_WRITE_ACCESS)) return fail(ERROR_ACCESS_DENIED);
+    if (!written) return 1;
+    u32 t = ce_to_fat((uint64_t)G(u32, written)[1] << 32 | G(u32, written)[0]);
+    fi.fdate = (WORD)(t >> 16);
+    fi.ftime = (WORD)t;
+    return done(f_sync(&f->f)) && done(f_utime(f->path, &fi));  /* f_sync() writes the time of now */
+}
+enum { KEPT = AM_RDO | AM_HID | AM_SYS | AM_ARC };
+u32 ce_SetFileAttributesW(u32 name, u32 a) {
+    char path[CE_PATH_BYTES];
+    FILINFO fi;
+    return look(G(WCHAR, name), path, &fi) && (fi.fattrib & ATTRIBUTE_DIRECTORY && !fi.fdate ? fail(ERROR_ACCESS_DENIED) : done(f_chmod(path, (BYTE)(a & KEPT), KEPT)));
+}
 
 u32 ce_GetFileInformationByHandle(u32 h, u32 to) {
     file_t *f = file(h);
@@ -346,6 +361,11 @@ u32 ce_CopyFileW(u32 from, u32 to, u32 only_new) {
     if (out != (u32)INVALID) {
         ce_CloseHandle(out);
         if (error) ce_DeleteFileW(to);
+        else {                                  /* a copy is as old as the file, and as hidden */
+            char path[CE_PATH_BYTES];
+            FILINFO fi;
+            if (look(G(WCHAR, from), path, &fi) && card_path(path, G(WCHAR, to), NULL)) { f_utime(path, &fi); f_chmod(path, fi.fattrib & KEPT, KEPT); }
+        }
     }
     return error ? fail(error) : 1;
 }

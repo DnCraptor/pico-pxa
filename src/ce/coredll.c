@@ -18,16 +18,15 @@ typedef uint32_t u32;
 static struct { u32 *tls; u32 sys[32]; u32 rest[223]; } kdata;
 ce_thread_data_t *ce_data;
 static uint64_t tls_used;
-static WCHAR command_line[128];
+static const WCHAR *command_line;
 
 enum { ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122 };
 
 u32 ce_wide_length(const WCHAR *s) { u32 n = 0; while (s[n]) n++; return n; }
 #define wlen ce_wide_length
-static void wcopy(WCHAR *to, const WCHAR *s, u32 cap) { u32 i = 0; while (s && s[i] && i + 1 < cap) { to[i] = s[i]; i++; } to[i] = 0; }
 
 ce_error_t ce_process_init(const ce_module_t *m, const WCHAR *path, const WCHAR *cmdline) {
-    wcopy(command_line, cmdline, 128);
+    command_line = ce_starts(path, cmdline);
     tls_used = 0xf;                             /* the first four are the system's */
     ce_exe_stack = m->stack;
     ce_threads_init(&kdata.sys[2]);             /* SH_CURPROC: in CE 5 an id is the handle */
@@ -45,9 +44,9 @@ void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
 }
 
 static u32 told;                                /* how often the program was told of what is no block */
-u32 ce_process_run(u32 lo, u32 hi, const WCHAR *cmdline, u32 show) {
+u32 ce_process_run(u32 lo, u32 hi, u32 show) {
     const ce_module_t *exe = ce_module_of(0);
-    u32 args[4] = { exe->base, 0, (u32)(uintptr_t)cmdline, show };       /* WinMain's, and the entry's */
+    u32 args[4] = { exe->base, 0, (u32)(uintptr_t)command_line, show };       /* WinMain's, and the entry's */
     told = 0;
     u32 code = ce_threads_run(exe->entry, lo, hi, args);
     gwe_end();
@@ -80,17 +79,6 @@ u32 ce_TlsCall(u32 op, u32 slot) {             /* 0: allocate, 1: free */
 }
 u32 ce_TlsGetValue(u32 slot) { ce_last_error = slot < 64 ? 0 : ERROR_INVALID_PARAMETER; return slot < 64 ? ce_data->tls[slot] : 0; }
 u32 ce_TlsSetValue(u32 slot, u32 v) { if (slot >= 64) return 0; ce_data->tls[slot] = v; return 1; }
-/* One program at a time: another one cannot be started from it */
-u32 ce_CreateProcessW(u32 name) {
-    char s[96] = "?";
-    if (name) ce_to_utf8(s, sizeof s, G(const WCHAR, name));
-    plat_debug("[ce] it would start ");
-    plat_debug(s);
-    plat_debug("\n");
-    ce_last_error = 2;                          /* ERROR_FILE_NOT_FOUND */
-    return 0;
-}
-u32 ce_ShellExecuteEx(u32 info) { u32 *i = G(u32, info); i[8] = 2; return ce_CreateProcessW(i[4]); }           /* hInstApp: SE_ERR_FNF */
 u32 ce_RegisterHotKey(u32 h, u32 id, u32 with, u32 vk) { (void)h; (void)id; (void)with; (void)vk; return 1; }  /* a Pocket PC's buttons are not here */
 u32 ce_UnregisterHotKey(u32 h, u32 id) { (void)h; (void)id; return 1; }
 /* Nobody catches it: a program's handlers are not called yet */
@@ -282,6 +270,8 @@ u32 ce_CharLowerW(u32 s) { if (!(s >> 16)) return wlower(s); for (WCHAR *p = G(W
 u32 ce__wcslwr(u32 s) { return ce_CharLowerW(s); }
 u32 ce_CharUpperW(u32 s) { if (!(s >> 16)) return wupper(s); for (WCHAR *p = G(WCHAR, s); *p; p++) *p = (WCHAR)wupper(*p); return s; }
 
+u32 ce_CharLowerBuffW(u32 s, u32 n) { for (u32 i = 0; i < n; i++) G(WCHAR, s)[i] = (WCHAR)wlower(G(WCHAR, s)[i]); return n; }
+u32 ce_CharUpperBuffW(u32 s, u32 n) { for (u32 i = 0; i < n; i++) G(WCHAR, s)[i] = (WCHAR)wupper(G(WCHAR, s)[i]); return n; }
 u32 ce__wcsupr(u32 s) { return ce_CharUpperW(s); }
 
 /* UTF-8 at s, n bytes: how many UTF-16 units it is; the first `cap` of them are stored. A byte that is

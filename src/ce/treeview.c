@@ -692,7 +692,7 @@ u32 tree_proc(u32 h, u32 message, u32 wparam, u32 lparam) {
     case WM_SIZE: if (!t->busy) { redraw_all(h); bars(h); } return 0;
     case WM_STYLECHANGED: control_redraw(h); return 0;
     case WM_SETFONT: t->font = gwe_get(wparam, OBJ_FONT) ? wparam : 0; measure(h); changed(h); return 0;
-    case WM_GETFONT: return t->font;
+    case WM_GETFONT: return control_font(t->font);
     case WM_SETREDRAW: t->quiet = !wparam; if (wparam) changed(h); return 0;
     case WM_SETFOCUS: case WM_KILLFOCUS:
         if (message == WM_KILLFOCUS) ce_KillTimer(h, TIMER_EDIT);

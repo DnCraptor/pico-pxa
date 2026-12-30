@@ -65,12 +65,14 @@ void ce_clock_set(const char *date, const char *time) {
 }
 
 /* FAT's: year - 1980, month, day, hour, minute, second / 2 */
-u32 ce_fat_time(void) {
+u32 ce_to_fat(uint64_t t) {
     system_time_t s;
-    split(time_now(), &s);
+    split(t, &s);
     if (s.year < 1980) return 1 << 21 | 1 << 16;
+    if (s.year > 2107) s.year = 2107;
     return (u32)(s.year - 1980) << 25 | (u32)s.month << 21 | (u32)s.day << 16 | (u32)s.hour << 11 | (u32)s.minute << 5 | s.second / 2u;
 }
+u32 ce_fat_time(void) { return ce_to_fat(time_now()); }
 uint64_t ce_from_fat(u32 v) {
     system_time_t s = { .year = (uint16_t)(1980 + (v >> 25)), .month = v >> 21 & 15, .day = v >> 16 & 31, .hour = v >> 11 & 31,
                         .minute = v >> 5 & 63, .second = (uint16_t)((v & 31) * 2) };

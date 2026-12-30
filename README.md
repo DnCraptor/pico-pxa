@@ -3,7 +3,8 @@
 Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulating the board:
 the program's own code, ARM and Thumb of ARMv5TE, is translated to Thumb-2 as it runs, and the API it calls is
 native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
-(commctrl), command bars, a Pocket PC's shell (AYGSHELL), drawing, GAPI, sound and a program's own DLLs; no network yet.
+(commctrl), command bars, a Pocket PC's shell (AYGSHELL), the icons and kinds of files, programs that start others,
+drawing, GAPI, sound and a program's own DLLs; no network yet.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
@@ -39,16 +40,17 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.11.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.11 to v1.12 for a small
-one, to v1.20 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.20.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.20 to v1.21 for a small
+one, to v1.30 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
 an 80x30 console; with a keyboard, PS/2 or USB, `run bench.exe` there runs `\PXA\bench.exe`, `ls` lists the
 folder, `type scummvm.ini` shows a text file, `help` the commands. A program sees `\PXA` as its root `\`,
 the whole card as `\Storage Card`, a USB stick as `\USB Disk`, and its registry is the text file `\PXA\registry.reg`. A program with
-windows gets the monitor, 320x240 (or 240x320) doubled, with the keyboard and the mouse; the console comes back when it ends.
+windows gets the monitor, 320x240 (or 240x320) doubled, with the keyboard and the mouse; the console comes back when it ends. There is room for one program at a time: one that starts
+another, as a file manager does, is asked to close, and is started again after the other one has ended.
 The keys, as in murm386; they work while a program runs too, and it stands still until the window is closed:
 
 | Keys | |

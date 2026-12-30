@@ -1093,6 +1093,7 @@ void gwe_thread_ends(u32 thread) {
 void gwe_end(void) {                            /* the memory goes with the program's */
     if (started > 0) gdi_end();
     resources_end();
+    shell_icons_end();
     messages_end();
     caret_end();
     clipboard_end();

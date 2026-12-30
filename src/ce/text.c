@@ -159,6 +159,31 @@ u32 ce_GetTextMetricsW(u32 hdc, u32 to) {
         ' ', 0x44f, '?', ' ', f.f->italic, f.f->underline, f.f->strikeout, f.fixed ? 0 : 1, 0 };
     return 1;
 }
+/* The two fonts there are, or the sizes of one */
+static u32 ask_font(u32 hdc, const WCHAR *face, int32_t height, u32 f, u32 param) {
+    struct { logfont_t f; WCHAR full[64], style[32]; } l = { .f = { .height = height, .weight = 400, .pitch = *face == 'C' ? 0x31 : 0x22 } };    /* an ENUMLOGFONT: FIXED_PITCH, FF_MODERN; VARIABLE_PITCH, FF_SWISS */
+    struct { u32 w[15]; } m = { 0 };            /* a TEXTMETRIC */
+    memcpy(l.f.face, face, (ce_wide_length(face) + 1) * 2);
+    memcpy(l.full, face, (ce_wide_length(face) + 1) * 2);
+    memcpy(l.style, u"Regular", 16);
+    dc_t *d = gdi_dc(hdc);
+    if (!d) return 0;
+    font_t *was = d->font, now = { .h = was->h, .f = l.f };
+    d->font = &now;
+    ce_GetTextMetricsW(hdc, (u32)(uintptr_t)&m);
+    d->font = was;
+    return (u32)xlat_call((u32)(uintptr_t)&l, (u32)(uintptr_t)&m, 1, param, f);                 /* RASTER_FONTTYPE */
+}
+u32 ce_EnumFontFamiliesW(u32 hdc, u32 family, u32 f, u32 param) {
+    static const WCHAR *const faces[2] = { u"Tahoma", u"Courier New" };
+    u32 r = 1;
+    for (u32 i = 0; i < 2 && r; i++) {
+        if (!family) r = ask_font(hdc, faces[i], HEIGHT, f, param);
+        else if (!ce_wide_compare(G(const WCHAR, family), faces[i], ~0u)) for (int32_t h = i ? HEIGHT : SMALL_HEIGHT; h <= 3 * HEIGHT && r; h += h < HEIGHT ? HEIGHT - h : HEIGHT) r = ask_font(hdc, faces[i], h, f, param);
+    }
+    return r;
+}
+u32 ce_EnumFontsW(u32 hdc, u32 family, u32 f, u32 param) { return ce_EnumFontFamiliesW(hdc, family, f, param); }
 u32 ce_GetTextFaceW(u32 hdc, u32 n, u32 to) {
     dc_t *d = gdi_dc(hdc);
     if (!d) return 0;

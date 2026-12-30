@@ -303,6 +303,9 @@ static void lists(void) {
     press(VK_DOWN);
     pump(0);
     line(L"an arrow there", same(text_of(d), L"Apple") && !SendMessageW(d, CB_GETCURSEL, 0, 0) && commands(63, 1) == 1 && commands(63, 5) == 3);
+    HWND k = control(L"COMBOBOX", WS_VSCROLL, 190, 90, 80, 100, o, 64);
+    GetWindowRect(k, &r);
+    line(L"one of no kind", r.bottom - r.top == 20 && (GetWindowLongW(k, -16) & 3) == 2);
     DestroyWindow(o);
 }
 static int drawn, measured;

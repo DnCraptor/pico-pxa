@@ -297,6 +297,34 @@ static void rows(HWND l) {
         if (i < 2) send(l, LVM_SETITEMTEXT, i, &(LVITEM){ .sub = 2, .text = L"a longer text than there is room for" });
     }
 }
+static DWORD picture(HWND l) {                  /* of its left part, down to the end */
+    RECT r;
+    DWORD sum = 0;
+    GetClientRect(l, &r);
+    HDC dc = GetDC(l);
+    for (int y = 0; y < r.bottom; y++) for (int x = 2; x < 34; x += 2) sum = sum * 31 + GetPixel(dc, x, y);
+    ReleaseDC(l, dc);
+    return sum;
+}
+static void scrolled(HWND f) {                  /* with a line half to be seen, and more to draw than what the scrolling uncovers */
+    HWND l = table(f, WS_BORDER | 1 | 0x200, 10, 115, 200, 57);
+    rows(l);
+    SetFocus(l);
+    int ok = 1;
+    static const BYTE keys[] = { VK_DOWN, VK_DOWN, VK_DOWN, VK_DOWN, VK_DOWN, VK_UP, VK_END, VK_UP, VK_UP, VK_UP, VK_UP, VK_HOME };
+    pump(0);
+    for (unsigned i = 0; i < sizeof keys; i++) {
+        press(keys[i]);
+        pump(0);
+        DWORD is = picture(l);
+        InvalidateRect(l, 0, 1);
+        pump(0);
+        ok &= is == picture(l);
+    }
+    line(L"scrolled, as if drawn anew", ok);
+    line(L"its font", SendMessageW(l, 0x31, 0, 0) != 0);
+    DestroyWindow(l);
+}
 static void lists(void) {
     HWND f = window(), l = table(f, WS_BORDER | 1 | 0x200, 10, 10, 200, 100);
     rows(l);
@@ -335,6 +363,9 @@ static void lists(void) {
     line(L"three with Shift, and Enter", send(l, LVM_GETSELECTEDCOUNT, 0, 0) == 3 && !send(l, LVM_GETTOPINDEX, 0, 0) && told(LVN_ITEMACTIVATE) == 1);
     send(l, LVM_SETITEMSTATE, -1, &(LVITEM){ .state_mask = 2 });
     line(L"none of them", !send(l, LVM_GETSELECTEDCOUNT, 0, 0));
+
+    scrolled(f);
+    SetFocus(l);
 
     HWND head = (HWND)send(l, LVM_GETHEADER, 0, 0);
     send(head, HDM_GETITEMRECT, 1, &r);

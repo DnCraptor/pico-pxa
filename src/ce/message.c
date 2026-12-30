@@ -405,6 +405,7 @@ static bool next(queue_t *q, msg_t *m, const filter_t *f, bool remove) {
     for (u32 i = 0; i < q->posted.n; i++) if (wanted(f, q->posted.m[i].hwnd, q->posted.m[i].message)) {
         *m = q->posted.m[i];
         if (remove) take_out(&q->posted, i);
+        if (remove && m->message == WM_CLOSE && m->wparam == LAUNCH_CLOSE) { m->wparam = 0; launch_closes(); }
         return true;
     }
     *m = (msg_t){ .time = plat_ticks(), .pt = { gwe_mouse.x, gwe_mouse.y } };
