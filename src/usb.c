@@ -16,6 +16,7 @@
 #include "pico/stdlib.h"
 
 #include "usb.h"
+#include "usbserial.h"
 
 #if FRANK_USB_HOST
 #include "usbhid.h"
@@ -28,6 +29,7 @@ void __wrap_frank_usb_poll(void (*task)(void)) {
     if (!host || __get_current_exception()) return;
     busy = true;
     __real_frank_usb_poll(task);
+    usbserial_task();
     busy = false;
 }
 bool usb_busy(void) { return busy; }

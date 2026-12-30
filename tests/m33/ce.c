@@ -2,6 +2,7 @@
  * pico-pxa: runs a Windows CE program (an ARM PE file) with the native API of src/ce, on a
  * Cortex-M33. The debug port is the console. FILE.input is what the keyboard and the mouse do, and
  * when to take a picture of the screen: see plat_input_poll(). FILE.wav, if it is there, gets the sound.
+ * FILE.net: a network, see wire.c.
  * FILE.card names files that go onto the card first: a line for each, "FILE [WHERE]", else into \PXA.
  * SPDX-License-Identifier: MIT
  */
@@ -11,6 +12,9 @@
 #include "gwe.h"
 #include "ff.h"
 #include "diskio.h"
+#include "../../src/net/net.h"
+
+void net_open_file(const char *program);        /* wire.c */
 
 static uint8_t arena[ARENA_KB * 1024] __attribute__((aligned(8)));
 
@@ -21,7 +25,7 @@ static uint8_t arena[ARENA_KB * 1024] __attribute__((aligned(8)));
 #define FLASH_LO 0x80100000u
 #define FLASH_HI 0x80800000u
 #define POOL_LO FLASH_HI
-#define HEAP_HI (POOL_LO + 7936 * 1024u)
+#define HEAP_HI (POOL_LO + 7872 * 1024u)
 #define SCREEN 0x38000000u
 #define DISK 0x38200000u
 #define DISK_BYTES 0x200000u
@@ -117,12 +121,12 @@ void plat_debug(const char *s) { say(s); }
 #ifndef MS                                              /* clocks (50 instructions each) in a "millisecond" */
 #define MS 20000
 #endif
-static bool paused;
+static bool paused, away;                       /* away: the next pause is one without the card */
 static uint32_t paused_at, pauses;
 uint32_t plat_ticks(void) {
 #ifdef PAUSE_EVERY
     static uint32_t n;                          /* the scheduler's tick asks each time */
-    if (++n % PAUSE_EVERY == 0) ce_pause();
+    if (++n % PAUSE_EVERY == 0) { away = true; ce_pause(); }
 #endif
     return paused ? paused_at : ticks() / MS - pauses;
 }
@@ -187,7 +191,7 @@ void plat_input_poll(void) {
         else if (!strncmp(what, "down", 4)) ce_input_key(vk, true);
         else if (!strncmp(what, "up", 2)) ce_input_key(vk, false);
         else if (!strncmp(what, "shot", 4)) picture(arg, strcspn(arg, "\r\n"));
-        else if (!strncmp(what, "pause", 5)) ce_pause();
+        else if (!strncmp(what, "pause", 5)) { away = true; ce_pause(); }
         else if (!strncmp(what, "end", 3)) { inside = false; xlat_exit(vk); }
     }
     inside = false;
@@ -210,6 +214,7 @@ void isr_sound(void) {
     static uint32_t frames[1024], due;
     *(volatile uint32_t *)0x5000100c = 1;       /* CMSDK timer 1: seen */
     if (paused) return;
+    if (net_state() != NET_OFF) ce_pause();
     due = (uint32_t)((uint64_t)(ticks() - pauses * MS) * (CE_WAVE_RATE / 100) / (MS * 10)) - heard;
     if (due > 1024) { heard += due - 1024; due = 1024; }        /* as an output that ran dry */
     ce_wave_mix(frames, due);
@@ -326,8 +331,10 @@ void plat_paused(void) {
     uint32_t sp;
     __asm__ volatile("mrs %0, control" : "=r"(sp));
     if (sp & 2 || paused) { sayf("[pause] not on the main stack\n"); quit(5); }
+    if (!away) { ce_net_poll(); return; }
     paused_at = plat_ticks();
     paused = true;
+    away = false;
     ce_files_away();
     f_mount(NULL, "", 0);
     while (ticks() / MS - pauses - paused_at < 5) { }
@@ -442,9 +449,10 @@ int main(void) {
     ce_to_utf16(args, 200, rest ? rest : "one two");
     ce_files_init("/PXA/");
     ce_name_of(own, 40, "/PXA/test.exe");
-    ce_clock_set("Dec 29 2026", "12:34:56");
     host_init();
+    ce_clock_set("Dec 29 2026", "12:34:56");            /* host_init() has set the timer to 0 */
     sound_start(name);
+    net_open_file(name);
     run((void *)(uintptr_t)f, file_read, own, args);
     for (const ce_start_t *s; (s = ce_next()); ) {      /* what it has started, and back */
         static FIL file;

@@ -8,6 +8,7 @@
 #include <strings.h>
 
 #include "frank/audio.h"
+#include "frank/input.h"
 #include "frank/platform.h"
 #include "frank/storage.h"
 #include "frank/video.h"
@@ -20,6 +21,7 @@
 #include "card.h"
 #include "ce.h"
 #include "input.h"
+#include "network.h"
 #include "screen.h"
 #include "sound.h"
 #include "terminal.h"
@@ -44,8 +46,8 @@ static void restart(bool bootsel) {
 
 #define CONFIG "config.ini"
 enum { VIDEO_AUTO, VIDEO_HDMI, VIDEO_VGA };
-typedef struct { uint32_t video, cpu, psram, portrait, sound, volume, gapi_arrow, nes_mouse, numpad_mouse, speed, usb, smooth; } settings_t;    /* the clocks in MHz */
-static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, FRANK_AUDIO_AUTO, SOUND_MAX, 0, 0, 0, 4, USB_FOR_KEYBOARD, 0 }, edited;
+typedef struct { uint32_t video, cpu, psram, portrait, sound, volume, gapi_arrow, nes_mouse, numpad_mouse, speed, usb, smooth, network, net_speed; int32_t zone; } settings_t;    /* the clocks in MHz */
+static settings_t set = { VIDEO_AUTO, FRANK_CPU_MHZ, FRANK_PSRAM_MHZ, 0, FRANK_AUDIO_AUTO, SOUND_MAX, 0, 0, 0, 4, USB_FOR_KEYBOARD, 0, NETWORK_NONE, 0, 0 }, edited;
 
 /* The clocks: this image's own, which its board is tuned for, and lower ones, always safe */
 static const uint16_t cpu_choice[] = { FRANK_CPU_MHZ, 504, 378, 252 };
@@ -55,7 +57,25 @@ static const char *const sound_name[] = { [FRANK_AUDIO_AUTO] = "auto", [FRANK_AU
 static const char *const speed_name[] = { "1/4x", "1/3x", "1/2x", "2/3x", "1x", "1.5x", "2x", "3x", "4x" };
 static const char *const usb_name[] = { [USB_FOR_KEYBOARD] = "host", [USB_FOR_COMPUTER] = "device" };
 
+static const uint32_t net_speeds[] = { 0, 115200, 230400, 460800, 921600 };    /* 0: the module's usual one */
 static const char *const smooth_name[] = { "large", "all", "none" };           /* ce_font_smooth */
+
+/* The pins of an NES pad and a PS/2 mouse, when a module has them: known before the input starts */
+static const uint8_t shared_pins[] = {
+#ifdef FRANK_PS2_MOUSE_CLK
+    FRANK_PS2_MOUSE_CLK,
+#endif
+#ifdef FRANK_NESPAD_CLK
+    FRANK_NESPAD_CLK, FRANK_NESPAD_LATCH, FRANK_NESPAD_DATA,
+#endif
+};
+static bool nespad_free(void) {
+#ifdef FRANK_NESPAD_CLK
+    return !network_takes(FRANK_NESPAD_CLK) && !network_takes(FRANK_NESPAD_LATCH) && !network_takes(FRANK_NESPAD_DATA);
+#else
+    return true;
+#endif
+}
 
 /* What needs no restart */
 static void settings_apply(void) {
@@ -67,6 +87,9 @@ static void settings_apply(void) {
     input_mouse_speed = set.speed;
     ce_font_smooth = set.smooth;
     usb_be(set.usb, true);
+    ce_time_zone = set.zone;
+    network_be(set.network, net_speeds[set.net_speed]);
+    frank_input_set_nespad(nespad_free());
 }
 
 static bool can_choose_video(void) {
@@ -79,14 +102,14 @@ static bool can_choose_video(void) {
 
 void ui_settings_load(void) {
     static FIL f;
-    char text[400], name[24], value[16];
+    char text[600], name[24], value[16];
     UINT n = 0;
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_READ) != FR_OK) return;
     f_read(&f, text, sizeof text - 1, &n);
     f_close(&f);
     text[n] = 0;
     for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
-        if (sscanf(line, " %23[a-z_] = %15[a-z0-9]", name, value) != 2) continue;
+        if (sscanf(line, " %23[a-z_] = %15[a-z0-9-]", name, value) != 2) continue;
         uint32_t v = strtoul(value, NULL, 10);
         if (!strcmp(name, "video"))
             for (uint32_t i = 0; i < count_of(video_name); i++) if (!strcmp(value, video_name[i])) set.video = i;
@@ -102,6 +125,11 @@ void ui_settings_load(void) {
             for (uint32_t i = 0; i < count_of(usb_name); i++) if (!strcmp(value, usb_name[i])) set.usb = i;
         if (!strcmp(name, "smooth_letters"))
             for (uint32_t i = 0; i < count_of(smooth_name); i++) if (!strcmp(value, smooth_name[i])) set.smooth = i;
+        if (!strcmp(name, "network"))
+            for (uint32_t i = 0; i < network_kinds; i++) if (!strcmp(value, network_name(i)) && network_can(i)) set.network = i;
+        if (!strcmp(name, "network_speed"))
+            for (uint32_t i = 0; i < count_of(net_speeds); i++) if (v == net_speeds[i]) set.net_speed = i;
+        if (!strcmp(name, "time_zone") && (int32_t)v >= -12 && (int32_t)v <= 14) set.zone = (int32_t)v;
         if (!strcmp(name, "cpu_mhz"))
             for (uint32_t i = 0; i < count_of(cpu_choice); i++) if (v == cpu_choice[i] && v <= FRANK_CPU_MHZ) set.cpu = v;
         if (!strcmp(name, "psram_mhz"))
@@ -119,13 +147,15 @@ void ui_settings_load(void) {
 }
 static bool settings_save(void) {
     static FIL f;
-    char text[320];
+    char text[480];
     UINT done = 0;
     int n = snprintf(text, sizeof text, "video = %s\r\ncpu_mhz = %lu\r\npsram_mhz = %lu\r\nscreen = %s\r\n"
-                     "sound = %s\r\nvolume = %lu\r\ngapi_arrow = %lu\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\nusb = %s\r\nsmooth_letters = %s\r\n", video_name[edited.video],
+                     "sound = %s\r\nvolume = %lu\r\ngapi_arrow = %lu\r\nnes_mouse = %lu\r\nnumpad_mouse = %lu\r\nmouse_sensitivity = %lu\r\nusb = %s\r\nsmooth_letters = %s\r\n"
+                     "network = %s\r\nnetwork_speed = %lu\r\ntime_zone = %ld\r\n", video_name[edited.video],
                      (unsigned long)edited.cpu, (unsigned long)edited.psram, screen_name[edited.portrait],
                      sound_name[edited.sound], (unsigned long)edited.volume, (unsigned long)edited.gapi_arrow, (unsigned long)edited.nes_mouse,
-                     (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed, usb_name[edited.usb], smooth_name[edited.smooth]);
+                     (unsigned long)edited.numpad_mouse, (unsigned long)edited.speed, usb_name[edited.usb], smooth_name[edited.smooth],
+                     network_name(edited.network), (unsigned long)net_speeds[edited.net_speed], (long)edited.zone);
     if (card_state != CARD_HERE || f_open(&f, CONFIG, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
     bool ok = f_write(&f, text, n, &done) == FR_OK && done == (UINT)n;
     return f_close(&f) == FR_OK && ok;
@@ -146,15 +176,24 @@ static void turn_sound(bool up) {
     do edited.sound = (edited.sound + (up ? 1 : n - 1)) % n; while (!frank_audio_available(edited.sound));
 }
 
-enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_SOUND, S_VOLUME, S_ARROW, S_NES_MOUSE, S_NUMPAD_MOUSE, S_SPEED, S_USB, S_SMOOTH, S_ROWS, S_INFO = S_ROWS + 3, S_WARNING = S_INFO + 5 };
+static void turn_network(bool up) {
+    do edited.network = (edited.network + (up ? 1 : network_kinds - 1)) % network_kinds; while (!network_can(edited.network));
+}
+
+enum { S_VIDEO, S_CPU, S_PSRAM, S_SCREEN, S_SOUND, S_VOLUME, S_ARROW, S_NES_MOUSE, S_NUMPAD_MOUSE, S_SPEED, S_USB, S_SMOOTH, S_NETWORK, S_NET_SPEED, S_ZONE, S_ROWS,
+       S_INFO = S_ROWS + 3, S_WARNING = S_INFO + 5 };
+_Static_assert(S_WARNING + 3 <= WINDOW_ROWS, "the window's rows: terminal.h");
 static bool settings_changed(void) { return memcmp(&set, &edited, sizeof set); }
 /* The rest settings_apply() does */
-static bool needs_restart(void) { return set.video != edited.video || set.cpu != edited.cpu || set.psram != edited.psram; }
+static bool needs_restart(void) {
+    for (uint32_t i = 0; i < count_of(shared_pins); i++) if (network_uses(set.network, shared_pins[i]) != network_uses(edited.network, shared_pins[i])) return true;
+    return set.video != edited.video || set.cpu != edited.cpu || set.psram != edited.psram;
+}
 
 static void draw_settings(void) {
     char value[S_ROWS][24];
     static const char *const label[S_ROWS] = { "Monitor:", "RP2350 clock:", "PSRAM clock, at most:", "Programs' screen:",
-                                                "Sound:", "Volume:", "Arrow over GAPI games:", "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:", "USB port:", "Smooth letters:" };
+                                                "Sound:", "Volume:", "Arrow over GAPI games:", "NES Mouse:", "NumPad Mouse (NumLock off):", "Mouse speed:", "USB port:", "Smooth letters:", "Network:", "Network speed:", "Time zone:" };
     static const char *const video[] = { "Auto", "HDMI", "VGA" };
     static const char *const sound[] = { [FRANK_AUDIO_AUTO] = "Auto", [FRANK_AUDIO_I2S] = "I2S", [FRANK_AUDIO_PWM] = "PWM", [FRANK_AUDIO_HDMI] = "HDMI" };
     if (can_choose_video()) snprintf(value[S_VIDEO], sizeof value[0], "< %s >", video[edited.video]);
@@ -171,6 +210,10 @@ static void draw_settings(void) {
     snprintf(value[S_USB], sizeof value[0], usb_can_change() ? "< %s >" : "%s",
              (usb_can_change() ? edited.usb : usb_role()) == USB_FOR_COMPUTER ? "Computer" : "Keyboard, stick");
     snprintf(value[S_SMOOTH], sizeof value[0], "< %s >", edited.smooth == 0 ? "Large" : edited.smooth == 1 ? "All" : "None");
+    snprintf(value[S_NETWORK], sizeof value[0], "< %s >", network_label(edited.network));
+    if (net_speeds[edited.net_speed]) snprintf(value[S_NET_SPEED], sizeof value[0], "< %lu >", (unsigned long)net_speeds[edited.net_speed]);
+    else strcpy(value[S_NET_SPEED], "< Auto >");
+    snprintf(value[S_ZONE], sizeof value[0], "< UTC%+ld >", (long)edited.zone);
     for (uint32_t i = 0; i < S_ROWS; i++) window_line(2 + i, i == picked ? ST_PICKED : ST_NORMAL, "  %-30s%s", label[i], value[i]);
 
     uint32_t hz = clock_get_hz(clk_sys), div = (qmi_hw->m[1].timing & QMI_M1_TIMING_CLKDIV_BITS) >> QMI_M1_TIMING_CLKDIV_LSB;
@@ -403,6 +446,9 @@ bool ui_key(const frank_key_t *k) {
             if (picked == S_SPEED && (up ? edited.speed < count_of(speed_name) - 1 : edited.speed)) edited.speed += up ? 1 : -1;
             if (picked == S_USB && usb_can_change()) edited.usb ^= 1;
             if (picked == S_SMOOTH) edited.smooth = (edited.smooth + (up ? 1 : 2)) % 3;
+            if (picked == S_NETWORK) turn_network(up);
+            if (picked == S_NET_SPEED) edited.net_speed = (edited.net_speed + (up ? 1 : count_of(net_speeds) - 1)) % count_of(net_speeds);
+            if (picked == S_ZONE && (up ? edited.zone < 14 : edited.zone > -12)) edited.zone += up ? 1 : -1;
             if (picked == S_PSRAM) turn(&edited.psram, psram_choice, count_of(psram_choice), up);
         }
         draw_settings();
@@ -509,6 +555,7 @@ bool ui_over_program(void) {
             if (k.down) ui_key(&k);
         }
         ui_poll();
+        network_poll();
         if (!card_poll()) sleep_ms(1);
     }
     screen_menu(false);

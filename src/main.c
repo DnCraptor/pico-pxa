@@ -21,6 +21,7 @@
 #include "card.h"
 #include "ce.h"
 #include "memory.h"
+#include "network.h"
 #include "sound.h"
 #include "terminal.h"
 #include "ui.h"
@@ -82,16 +83,19 @@ static bool rom_wanted(uint32_t pc) {
     return true;
 }
 
-/* The program stands still for a moment for the USB port; after a Win key for the windows, over what it shows */
+/* The program stands still for a moment for the USB port and the network; after a Win key for the windows, over what it shows */
 void plat_paused(void) {
     mpu_on(false);
     usb_poll();
+    if (network_due()) { ce_net_poll(); network_tell(); }
     if (!ui_waits()) { mpu_on(true); return; }
     paused_at = plat_ticks();
     paused = true;
     sound_run(false);
     bool ends = ui_over_program();
+    const uint32_t was = pauses;
     pauses = to_ms_since_boot(get_absolute_time()) - paused_at;
+    ce_clock_late(pauses - was);
     paused = false;
     mpu_on(true);
     sound_run(true);
@@ -180,7 +184,7 @@ static bool alive(repeating_timer_t *t) {
         mpu_hw->ctrl = mpu;
         __dsb();
         __isb();
-        if (usb_poll_due()) ce_pause();
+        if (usb_poll_due() || network_due()) ce_pause();
     }
     return true;
 }
@@ -320,6 +324,7 @@ int main(void) {
     frank_console_add("run", cmd_run, "PATH [arguments]: a Windows CE program, from /PXA if no folder is given");
     frank_console_add("ls", cmd_ls, "[PATH]: a folder of the card; /PXA without one");
     frank_console_add("type", cmd_type, "PATH: shows a text file");
+    network_start();
     if (!card_mount()) printf("no SD card\n");
     ui_settings_load();
     terminal_start();
@@ -342,6 +347,7 @@ int main(void) {
         frank_watchdog_feed();
         terminal_poll();
         ui_poll();
+        network_poll();
         const char *program = ui_program();
         if (program) cmd_run(program);
         frank_console_poll(NULL, NULL);

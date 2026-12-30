@@ -20,10 +20,14 @@
     .word   dead
     .endr
     .word   isr_sound       /* CMSDK timer 1 */
-    .rept   43
+    .rept   28
     .word   dead
     .endr
-    .weak   ce_isr_pendsv, ce_isr_systick, isr_sound    /* xlat.elf has no threads */
+    .word   isr_wire        /* UART 0 has a byte */
+    .rept   14
+    .word   dead
+    .endr
+    .weak   ce_isr_pendsv, ce_isr_systick, isr_sound, isr_wire    /* xlat.elf has no threads */
     .text
     .thumb_func
     .global reset

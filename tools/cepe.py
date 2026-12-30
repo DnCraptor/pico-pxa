@@ -8,8 +8,8 @@
     tools/cepe.py -o x.exe --import 'a.dll:f,g@7' x.c       that uses it; g by its ordinal
     tools/cepe.py -o hello.exe --thumb hello.c      Thumb code, as in programs for ARMV4I
 
-Whatever the sources leave undefined is imported from COREDLL.dll, commctrl.dll or aygshell.dll by
-ordinal (src/ce/*_ord.h), or from COREDLL.dll by name if its ordinal is not known; __imp_x is the
+Whatever the sources leave undefined is imported from COREDLL.dll, commctrl.dll, aygshell.dll or ws2.dll by
+ordinal (src/ce/*_ord.h), or by name if its ordinal is not known (from COREDLL.dll if no list has it); __imp_x is the
 address of the import x, as it is for Microsoft's compiler.
 apcs-gnu is the calling convention nearest to Microsoft's: 64-bit arguments start at any register.
 For tests: a program for a real device wants a real tool chain.
@@ -20,7 +20,7 @@ import argparse, os, re, struct, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CC = 'arm-none-eabi-'
 RC = 'x86_64-w64-mingw32-windres'
-DLLS = ['COREDLL.dll', 'commctrl.dll', 'aygshell.dll']
+DLLS = ['COREDLL.dll', 'commctrl.dll', 'aygshell.dll', 'ws2.dll']
 
 LD = '''
 %(entry)s
@@ -151,7 +151,9 @@ def main():
     ords, dll_of = {}, {}
     for dll in reversed(DLLS):
         for m in re.finditer(r'^ORD\((\d+), (\w+)\)', open(HERE + '/../src/ce/' + dll[:-4].lower() + '_ord.h').read(), re.M):
-            ords[m[2]], dll_of[m[2]] = int(m[1]), dll
+            dll_of[m[2]] = dll
+            if int(m[1]):
+                ords[m[2]] = int(m[1])
     for own in a.own:
         dll, names = own.split(':')
         DLLS.append(dll)
