@@ -176,6 +176,20 @@ func xlat_call_marked
     vpop    {s22-s23}
     pop     {r3-r11, pc}
 
+/* uint64_t xlat_call5(const uint32_t args[5], fn): like xlat_call(), with a fifth argument on the stack: that is
+ * where xlat_call() puts s16 */
+func xlat_call5
+    push    {r3, lr}
+    vpush   {s16-s17}
+    ldr     r12, [r0, #16]
+    push    {r1, r3}
+    vmov    s16, r12
+    ldmia   r0, {r0-r3}
+    bl      xlat_call
+    add     sp, #8
+    vpop    {s16-s17}
+    pop     {r3, pc}
+
 /* uint64_t xlat_call(a0, a1, a2, a3, fn) */
 func xlat_call
     push    {r3-r11, lr}

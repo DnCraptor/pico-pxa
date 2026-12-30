@@ -91,6 +91,7 @@ static inline uint32_t xlat_map(uint32_t a) {
 /* Run guest code at `fn` as a C function, on the current stack. Nests: native API code
  * calls window procedures with it. */
 uint64_t xlat_call(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t fn);
+uint64_t xlat_call5(const uint32_t args[5], uint32_t fn);        /* with a fifth argument, on the stack */
 /* The same on a stack of its own (PSP), for a new guest thread. */
 uint64_t xlat_run(uint32_t fn, uint32_t sp, const uint32_t args[4]);
 /* From an API function on such a stack or from xlat_undefined(), however deep: that xlat_run() returns this. */

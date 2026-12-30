@@ -230,16 +230,18 @@ E
 # (net/*.py say what they are). Some of the adapter's packets are said twice.
 # net NAME MODEL CONFIG KEYS...: MODEL is started first, at a PORT of its own; CONFIG is the settings' "network"
 net() {
-    local d="$OUT/$1" port=$((10000 + $$ % 10000 * 2)) i k=("${@:4}")
-    rm -rf "$d"; mkdir -p "$d/PXA"; cp ../PXA/sock.exe "$d/PXA/"; printf 'network = %s\r\ntime_zone = 3\r\n' "$3" > "$d/PXA/config.ini"
+    local d="$OUT/$1" port=$((10000 + $$ % 10000 * 2)) i k=("${@:4}") n=134 less=
+    [[ $3 != usb ]] || { less=" short"; n=131; }
+    rm -rf "$d"; mkdir -p "$d/PXA"; cp ../PXA/{sock,inet}.exe "$d/PXA/"; printf 'network = %s\r\ntime_zone = 3\r\n' "$3" > "$d/PXA/config.ini"
     python3 net/$2 tcp:$port > "$d/model" 2>&1 & local model=$!
     for i in $(seq 100); do grep -q '^ready\|^no way' "$d/model" && break; sleep .1; done
     if ! grep -q '^ready' "$d/model"; then echo "skip   $1  $(tail -1 "$d/model")"; kill $model 2> /dev/null; return; fi
     { echo "until network: it is"; echo "console ~C run sock.exe $(sed -n 's/^ready //p' "$d/model") short~"; echo "until a name: ok"
-      [[ $3 != usb ]] || for i in 1 2 3 4; do echo "noise 1"; echo "wait 400"; done; echo "until OK run"; echo "console ~C wifi~"; echo "until OK wifi"; } > "$OUT/$1.in"
+      [[ $3 != usb ]] || for i in 1 2 3 4; do echo "noise 1"; echo "wait 400"; done; echo "until OK run"
+      echo "console ~C run inet.exe $(sed -n 's/^ready //p' "$d/model")$less~"; echo "until OK run"; echo "console ~C wifi~"; echo "until OK wifi"; } > "$OUT/$1.in"
     timeout 300 "$RUN" "$IMAGE" FLASH=16 PSRAM=8 "SD=$d" MS=40000 "SCRIPT=$OUT/$1.in" "${k[@]/PORT/$port}" > "$OUT/$1.txt" 2>&1
     kill $model 2> /dev/null
-    if grep -aq '^exit code 0,' "$OUT/$1.txt" && [ "$(grep -ac ': ok' "$OUT/$1.txt")" = 44 ]; then echo "ok     $1  $(grep -a 'KB/s' "$OUT/$1.txt" | tr -d '\r')"; else echo "WRONG  $1: $OUT/$1.txt"; fi
+    if [ "$(grep -ac '^exit code 0,' "$OUT/$1.txt")" = 2 ] && [ "$(grep -ac ': ok' "$OUT/$1.txt")" = $n ]; then echo "ok     $1  $(grep -a 'KB/s' "$OUT/$1.txt" | tr -d '\r' | paste -sd,)"; else echo "WRONG  $1: $OUT/$1.txt"; fi
 }
 SEEN="python3 picture.py \$OUT/\$1-1.png \$SCALE $COLOURS 150,95,30,12=W && python3 picture.py \$OUT/\$1-2.png \$SCALE $COLOURS 150,95,30,12=K && grep -a 'exit code 0,' \$log"
 {

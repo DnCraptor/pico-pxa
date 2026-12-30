@@ -139,7 +139,7 @@ bool ce_plain(uint32_t fn);                     /* xlat_plain_hook: coredll_tab.
 
 /* A handle for something of another part, which `close` gets with the last CloseHandle or when the
  * program ends. 0: no more handles. */
-enum { CE_FILE = 16, CE_FIND, CE_MAPPING, CE_SOCKET };
+enum { CE_FILE = 16, CE_FIND, CE_MAPPING, CE_SOCKET, CE_INET };
 uint32_t ce_handle_new(uint32_t kind, void *data, void (*close)(void *data));
 /* Or that of the kind's with this name (guest address, 0: none), if there is one: *old, and `data` is not needed. */
 uint32_t ce_handle_named(uint32_t kind, uint32_t name, void *data, void (*close)(void *data), bool *old);
@@ -199,6 +199,11 @@ void waves_end(void);
 
 void ce_net_poll(void);                         /* net_poll(), and tells the program what it waits for; also from plat_paused() */
 void ce_sockets_end(void);
+bool ce_look_up(const char *name, uint32_t *ip, const bool *stop);      /* waits; stop: may be NULL */
+
+/* ---- inet.c ---- */
+
+void ce_inet_end(void);
 
 /* ---- block.c ---- */
 

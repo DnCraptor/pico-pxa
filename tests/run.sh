@@ -19,7 +19,7 @@ if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
     exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
-    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c; exe font ce/font.c; exe sock ce/sock.c
+    exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c; exe code ce/code.c; exe seh ce/seh.S ce/seh.c; exe map ce/map.c; exe font ce/font.c; exe sock ce/sock.c; exe inet ce/inet.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c; exe shell --rc ce/shell.rc ce/shell.c
     mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
@@ -180,17 +180,21 @@ one_sock() { # name harness [--reloc] [--thumb]: between the threads of the prog
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/sock.c && timeout 60 bash -c "m33 $2 '$B/$1.exe' none" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = 44 ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-one_net() { # name esp|modem VERSION [falls|cold]: over a model of a module (net/), in real time
-    local d="$B/$1" i n=58 w=pins words= net=; [ $2 = esp ] || w=usb
+one_inet() { # name harness [--reloc] [--thumb]: with a server in the program
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" ce/inet.c && timeout 60 bash -c "m33 $2 '$B/$1.exe'" > "$B/$1.out" 2>&1 || true
+    if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = 37 ]; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
+}
+one_net() { # name esp|modem VERSION [falls|cold|inet]: over a model of a module (net/), in real time; inet: wininet.dll
+    local d="$B/$1" i n=58 w=pins words= net= p=sock; [ $2 = esp ] || w=usb; [ "$4" != inet ] || { p=inet; n=90; }
     case $3$4 in 1.3) n=57; words=old;; *falls) n=43; words=breaks;; *cold) net="list\njoin home secret"; [ $2 = modem ] || net="$net, word";; esac
-    rm -rf "$d"; mkdir -p "$d"; python3 ../tools/cepe.py -o "$d/sock.exe" ce/sock.c || { echo "FAIL $1"; return 1; }
-    printf "$w\n$net\n" > "$d/sock.exe.net"
-    python3 net/$2.py $3 "$d/wire" "$d/control" $4 > "$d/model" 2>&1 & local model=$!
+    rm -rf "$d"; mkdir -p "$d"; python3 ../tools/cepe.py -o "$d/$p.exe" ce/$p.c || { echo "FAIL $1"; return 1; }
+    printf "$w\n$net\n" > "$d/$p.exe.net"; [ $p = sock ] || truncate -s 2M "$d/$p.exe.img"
+    python3 net/$2.py $3 "$d/wire" "$d/control" ${4#inet} > "$d/model" 2>&1 & local model=$!
     for i in $(seq 100); do grep -q '^ready\|^no way' "$d/model" && break; sleep .1; done
     [ $w = pins ] || [ -f "$SDK/lib/lwip/src/core/tcp.c" ] || echo "no way: no lwIP" >> "$d/model"
     if grep -q '^no way' "$d/model"; then echo "skip $1  $(grep '^no way' "$d/model")"; kill $model 2> /dev/null; return 0; fi
     timeout 100 qemu-system-arm -M mps2-an505 -nographic -monitor none -serial "unix:$d/wire" -serial "unix:$d/control" \
-        -semihosting-config enable=on,target=native,arg=x,arg="$d/sock.exe $(sed -n 's/^ready //p' "$d/model") $words" -kernel "$B/ce.elf" > "$B/$1.out" 2>&1 || true
+        -semihosting-config enable=on,target=native,arg=x,arg="$d/$p.exe $(sed -n 's/^ready //p' "$d/model") $words" -kernel "$B/ce.elf" > "$B/$1.out" 2>&1 || true
     kill $model 2> /dev/null; wait $model 2> /dev/null
     if grep -q '^exit code 0' "$B/$1.out" && [ "$(grep -c ': ok' "$B/$1.out")" = $n ] && ! grep -q 'joined: no' "$B/$1.out"; then echo "ok   $1  $(grep 'KB/s\|a break' "$B/$1.out" | tr -d '\r' | paste -sd,)"
     else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; grep Error "$d/model"; return 1; fi
@@ -206,15 +210,17 @@ one_seh() { # name harness [--reloc] [--thumb]: it catches its exceptions, then 
     if [ "$(grep '^exit code\|wrong$\|WRONG\|^\[ce\] exc\|own end' "$B/$1.out" | tr -d '\r' | sed 's/, test.exe + [0-9a-f]*$//' | paste -sd,)" = '0 wrong,exit code 0,[ce] exception 1234,exit code 4660,[ce] exception e06d7363, C++ .?AVthing@@,exit code 3765269347,the program'"'"'s own end,exit code 3,exit code 3221225477' ]
     then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | head -1)"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_map one_font one_sock one_net one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell
+export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_map one_font one_sock one_inet one_net one_seh one_fault one_window one_dialog one_common one_dll one_wave one_shell
 export B G LOW HIGH CASES SDK
 { echo one_net net-modem-falls modem 4.0.4 falls; echo one_net net-esp-falls esp 1.7 falls; echo one_net net-modem modem 4.0.2; echo one_net net-modem-joins modem 4.0.4 cold
   for i in 1.3 1.7 2.2 5.0; do echo one_net net-esp-$i esp $i; done; echo one_net net-esp-joins esp 2.2 cold
+  echo one_net inet-modem modem 4.0.4 inet; echo one_net inet-esp-1.3 esp 1.3 inet; echo one_net inet-esp-1.7 esp 1.7 inet; echo one_net inet-esp-2.2 esp 2.2 inet
   echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_map map ce; echo one_map map-hard hard --reloc; echo one_map map-thumb hard --thumb
   echo one_font font ce; echo one_font font-hard hard --reloc; echo one_font font-thumb hard --thumb
   echo one_sock sock ce; echo one_sock sock-hard hard --reloc; echo one_sock sock-thumb hard --thumb
+  echo one_inet inet ce; echo one_inet inet-hard hard --reloc; echo one_inet inet-thumb hard --thumb
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
   echo one_dialog dialog ce; echo one_dialog dialog-hard hard; echo one_dialog dialog-hard-moved hard --reloc
   echo one_common common ce; echo one_common common-hard hard; echo one_common common-hard-moved hard --reloc

@@ -18,6 +18,7 @@
 #include "ws2_ord.h"
 #include "ole32_ord.h"
 #include "oleaut32_ord.h"
+#include "wininet_ord.h"
 #undef ORD
 
 typedef struct { uint16_t ordinal; void (*fn)(void); const char *name; } export_t;
@@ -34,13 +35,15 @@ static const export_t coredll[] = {
 #include "ole32_ord.h"
 }, oleaut32[] = {
 #include "oleaut32_ord.h"
+}, wininet[] = {
+#include "wininet_ord.h"
 };
 #undef ORD
 /* The DLLs that are native code. GX.dll's few functions are in gx.c */
 static const struct { const char *name; const export_t *list; uint32_t n; } natives[] = {
     { "coredll", coredll, sizeof coredll / sizeof *coredll }, { "commctrl", commctrl, sizeof commctrl / sizeof *commctrl },
     { "aygshell", aygshell, sizeof aygshell / sizeof *aygshell }, { "gx", NULL, 0 }, { "ws2", ws2, sizeof ws2 / sizeof *ws2 }, { "winsock", ws2, sizeof ws2 / sizeof *ws2 },
-    { "ole32", ole32, sizeof ole32 / sizeof *ole32 }, { "oleaut32", oleaut32, sizeof oleaut32 / sizeof *oleaut32 } };
+    { "ole32", ole32, sizeof ole32 / sizeof *ole32 }, { "oleaut32", oleaut32, sizeof oleaut32 / sizeof *oleaut32 }, { "wininet", wininet, sizeof wininet / sizeof *wininet } };
 enum { N_NATIVES = sizeof natives / sizeof *natives, COREDLL = 0, AYGSHELL = 2, GX };
 void shell_wanted(void);                        /* common.h; the types of the functions there are not those here */
 void shell_end(void);

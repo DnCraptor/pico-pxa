@@ -585,12 +585,12 @@ u32 ce_gethostname(u32 to, u32 cap) {
     return 0;
 }
 u32 ce_sethostname(u32 name, u32 bytes) { (void)name; (void)bytes; return 0; }
-static bool look_up(const char *name, u32 *ip) {
+bool ce_look_up(const char *name, u32 *ip, const bool *stop) {
     const u32 from = net_ms();
     int found;
     if (!strcasecmp(name, "localhost")) return *ip = 0x0100007f, true;
     if (!*name || !strcasecmp(name, my_name)) return *ip = net_ip() ? net_ip() : 0x0100007f, true;
-    for (; (found = net_lookup(name, ip)) < 0 && net_ms() - from < 45000; ce_Sleep(1)) ce_net_poll();
+    for (; (found = net_lookup(name, ip)) < 0 && net_ms() - from < 45000 && !(stop && *stop); ce_Sleep(1)) ce_net_poll();
     return found > 0;
 }
 static u32 host(const char *name, u32 ip) {     /* a HOSTENT */
@@ -608,7 +608,7 @@ static u32 host(const char *name, u32 ip) {     /* a HOSTENT */
 u32 ce_gethostbyname(u32 name) {
     u32 ip;
     const char *s = name ? G(const char, name) : "";
-    return look_up(s, &ip) ? host(*s ? s : my_name, ip) : no(0, WSAHOST_NOT_FOUND);
+    return ce_look_up(s, &ip, NULL) ? host(*s ? s : my_name, ip) : no(0, WSAHOST_NOT_FOUND);
 }
 u32 ce_gethostbyaddr(u32 at, u32 bytes, u32 type) {
     u32 ip;
@@ -675,7 +675,7 @@ u32 ce_getaddrinfo(u32 name, u32 port, u32 hints, u32 to) {
     if (hints && h->family && h->family != 2) return ce_last_error = WSAEAFNOSUPPORT;
     if (type > 2) return ce_last_error = WSAESOCKTNOSUPPORT;
     if (!port_of(G(const char, port), type, &p)) return ce_last_error = WSATYPE_NOT_FOUND;
-    if (name && (flags & 4 ? (ip = ce_inet_addr(name)) == ~0u : !look_up(s, &ip))) return ce_last_error = WSAHOST_NOT_FOUND;
+    if (name && (flags & 4 ? (ip = ce_inet_addr(name)) == ~0u : !ce_look_up(s, &ip, NULL))) return ce_last_error = WSAHOST_NOT_FOUND;
     info_t *i = plat_alloc(sizeof *i + (name ? strlen(s) : 0) + 1, 8);
     if (!i) return ce_last_error = WSAENOBUFS;
     *i = (info_t){ .family = 2, .type = type, .protocol = hints ? h->protocol : 0, .bytes = sizeof(address_t), .a = { 2, __builtin_bswap16((uint16_t)p), ip, { 0, 0 } } };

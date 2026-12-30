@@ -110,7 +110,7 @@ set(SOURCES src/main.c src/memory.c src/terminal.c src/screen.c src/input.c src/
     src/ce/coredll.c src/ce/coredll_tab.c src/ce/block.c src/ce/thread.c src/ce/seh.c src/ce/file.c src/ce/map.c src/ce/stdio.c src/ce/registry.c src/ce/time.c src/ce/pe.c src/ce/module.c
     src/ce/control.c src/ce/button.c src/ce/edit.c src/ce/list.c src/ce/combo.c src/ce/scroll.c src/ce/caret.c src/ce/dialog.c src/ce/menu.c src/ce/filedlg.c
     src/ce/common.c src/ce/imagelist.c src/ce/icons.c src/ce/toolbar.c src/ce/header.c src/ce/listview.c src/ce/treeview.c src/ce/tabs.c src/ce/date.c
-    src/ce/arrays.c src/ce/aygshell.c src/ce/locale.c src/ce/sock.c src/ce/ole32.c src/ce/shell.c src/ce/launch.c
+    src/ce/arrays.c src/ce/aygshell.c src/ce/locale.c src/ce/sock.c src/ce/inet.c src/ce/url.c src/ce/http.c src/ce/ftp.c src/ce/ole32.c src/ce/shell.c src/ce/launch.c
     src/ce/window.c src/ce/message.c src/ce/gdi.c src/ce/region.c src/ce/text.c src/ce/fonts.c src/ce/truetype.c src/ce/ttinterp.c src/ce/font.c src/ce/font_small.c src/ce/resource.c src/ce/gx.c src/ce/wave.c
     src/xlat/xlat.c src/xlat/xlat_interp.c)
 add_executable(pico_pxa ${SOURCES} src/xlat/xlat_rt.S)
@@ -121,11 +121,12 @@ target_include_directories(pico_pxa PRIVATE src src/xlat src/ce src/net ${FRANK_
 set_source_files_properties(src/xlat/xlat_rt.S PROPERTIES COMPILE_DEFINITIONS "XLAT_ASM_SECTION=.time_critical.xlat_rt")
 set(COLD "_COLD_BSS=__attribute__((section(\".psram_bss\")))")
 set_source_files_properties(src/xlat/xlat.c PROPERTIES COMPILE_DEFINITIONS "XLAT${COLD}")
-set_source_files_properties(src/ce/coredll_tab.c src/ce/module.c src/ce/thread.c src/ce/registry.c src/ce/gdi.c src/ce/message.c src/ce/menu.c src/ce/filedlg.c src/ce/launch.c src/ce/sock.c
+set_source_files_properties(src/ce/coredll_tab.c src/ce/module.c src/ce/thread.c src/ce/registry.c src/ce/gdi.c src/ce/message.c src/ce/menu.c src/ce/filedlg.c src/ce/launch.c src/ce/sock.c src/ce/inet.c src/ce/url.c
     src/net/net.c src/net/at.c src/net/esp.c src/net/modem.c src/net/stack.c PROPERTIES COMPILE_DEFINITIONS "CE${COLD}")
 file(GLOB FONTS ${CMAKE_CURRENT_LIST_DIR}/src/ce/fonts/*.ttf)       # they get into fonts.c by .incbin
 set_source_files_properties(src/ce/fonts.c PROPERTIES OBJECT_DEPENDS "${FONTS}"
     COMPILE_DEFINITIONS "CE${COLD};CE_FONTS=\"${CMAKE_CURRENT_LIST_DIR}/src/ce/fonts/\"")
+set_source_files_properties(src/ce/inet.c src/ce/url.c src/ce/http.c src/ce/ftp.c PROPERTIES COMPILE_OPTIONS -Os)       # they wait for the network
 set_source_files_properties(src/ce/coredll.c PROPERTIES COMPILE_DEFINITIONS "CE_SNPRINTF=__real_snprintf")
 
 target_link_libraries(pico_pxa frank_storage frank_video frank_input frank_audio hardware_exception hardware_uart pico_rand)

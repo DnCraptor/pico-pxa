@@ -59,6 +59,7 @@ u32 ce_process_run(u32 lo, u32 hi, u32 show) {
     ce_maps_end();
     ce_handles_close();
     ce_sockets_end();
+    ce_inet_end();
     ce_registry_end();
     memset(vast, 0, sizeof vast);
     return code;

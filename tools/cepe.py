@@ -20,7 +20,7 @@ import argparse, os, re, struct, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CC = 'arm-none-eabi-'
 RC = 'x86_64-w64-mingw32-windres'
-DLLS = ['COREDLL.dll', 'commctrl.dll', 'aygshell.dll', 'ws2.dll']
+DLLS = ['COREDLL.dll', 'commctrl.dll', 'aygshell.dll', 'ws2.dll', 'wininet.dll']
 
 LD = '''
 %(entry)s
