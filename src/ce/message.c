@@ -107,12 +107,13 @@ static rect_t cage;                             /* ClipCursor's */
 static u32 cursor;
 static int32_t shown;                           /* ShowCursor's count; 0: it is seen */
 /* A Pocket PC has no mouse and shows no arrow, whatever SetCursor is told: a game that draws on the
- * screen itself (GAPI) and wants a pointer has drawn one. So there is no arrow over such a window. */
+ * screen itself (GAPI) and wants a pointer has drawn one. So there is no arrow over such a window, but
+ * for a game that was made for the stylus: without an arrow nobody sees where the mouse is. */
 static u32 painter;                             /* that window */
 static volatile bool over_painter;              /* the pointer is over it */
-bool ce_gapi_arrow;
+uint32_t ce_gapi_arrow;
 static void show_pointer(void) {
-    bool hidden = shown < 0 || (cursor == 1 && over_painter && !ce_gapi_arrow);
+    bool hidden = shown < 0 || (cursor == 1 && over_painter && (ce_gapi_arrow == CE_ARROW_HIDDEN || (ce_gapi_arrow == CE_ARROW_AUTO && !ce_stylus)));
     plat_cursor(hidden ? 0 : cursor, gwe_mouse.x, gwe_mouse.y);
 }
 static void pointer_over(window_t *w) {

@@ -43,9 +43,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.60.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.60 to v1.61 for a small
-one, to v1.70 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.70.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.70 to v1.71 for a small
+one, to v1.80 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -73,7 +73,12 @@ What a pad does not do as a mouse are keys for the program: the cross is the arr
 SNES's X, Y, L and R a Pocket PC's four buttons.
 
 Games that draw through GAPI (ScummVM, for one) have a pointer of their own, as a Pocket PC shows none, so the system's arrow is
-hidden over them. For a game that was made for the stylus alone, set **Arrow over GAPI games** to Shown in Win+F11; that works at once.
+hidden over them. Games for the stylus alone draw none, so over them it is shown: the mouse is the stylus, its left button the touch.
+
+**Programs' screen** in Win+F11 is Auto: 240x320, upright in the middle of the monitor, for a program that cannot start without `gx.dll`, as games made for
+a Pocket PC, and 320x240 for all others. The arrow, too, goes by that. Where Auto is wrong, choose `320x240` or `240x320` (for the next start), and
+**Arrow over GAPI games** Shown or Hidden (at once). A game that is to be played with the device held sideways needs `240x320, turned left` or
+`turned right`: its picture fills the monitor and the mouse goes the right way; between these three it changes at once.
 
 The code of a large program (from 1 MB) is kept in the free part of the flash, so that the PSRAM is left for its data. That
 takes about 20 seconds when the program is started for the first time, or after another one has been there. The end of the

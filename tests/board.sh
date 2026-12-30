@@ -52,6 +52,7 @@ key Down
 key Down
 key Down
 key Right
+key Right
 key Enter
 wait 100'                                               # the settings: the programs' screen is 240x320
 for i in hdmi vga tall; do cat > "$OUT/$i.in" << E; done

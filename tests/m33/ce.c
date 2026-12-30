@@ -134,10 +134,12 @@ uint32_t plat_tick_clocks(void) { return MS; }
 
 /* ---- the screen, the keyboard, the mouse ---- */
 
-#ifndef SCREEN_W
-#define SCREEN_W 320
-#define SCREEN_H 240
+#ifdef TALL                                     /* else as with the setting AUTO: src/screen.h */
+#define SCREEN_W 240
+#else
+#define SCREEN_W (ce_stylus ? 240 : 320)
 #endif
+#define SCREEN_H (560 - SCREEN_W)
 static uint32_t scratch[PLAT_SCRATCH / 4];
 static bool screen;
 static uint32_t cursor[3];

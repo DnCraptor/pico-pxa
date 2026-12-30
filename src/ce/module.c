@@ -18,6 +18,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "api.h"
 #include "ff.h"
@@ -47,6 +48,7 @@ typedef struct module {
 } module_t;
 
 static ce_module_t exe;
+bool ce_stylus;
 static WCHAR exe_path[MAX_PATH] CE_COLD_BSS;
 static module_t *first;
 static u32 orders, loader[5] CE_COLD_BSS;       /* a CRITICAL_SECTION */
@@ -272,6 +274,9 @@ ce_error_t ce_modules_init(const ce_module_t *m, const WCHAR *path) {
     if (n >= MAX_PATH) n = MAX_PATH - 1;
     memcpy(exe_path, path, n * sizeof *path);
     exe_path[n] = 0;
+    const char *dll;
+    ce_stylus = false;
+    for (u32 i = 0; (dll = ce_needs(&exe, i)); i++) ce_stylus |= !strcasecmp(dll, "gx.dll");
     ce_error_t e = ce_bind_imports(&exe, ce_import);
     return e == CE_OK ? bind_all() : e;
 }

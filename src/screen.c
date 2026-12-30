@@ -4,7 +4,7 @@
  *
  * The program's screen is 5-6-5 in SRAM: 150 KB, but only while there is a program with windows.
  * Core 1 makes 4-4-4 of a line at a time (convert(), in the line's interrupt: it and all it reads
- * in SRAM), murr doubles it. The bits that get lost come back as a pattern of 2x2 output pixels.
+ * in SRAM), murr doubles it. A picture that is turned is read by columns. The bits that get lost come back as a pattern of 2x2 output pixels.
  * The pointer is drawn into the line, never into the program's picture. A menu's window takes whole
  * lines, 640 pixels in the text's palette.
  */
@@ -23,9 +23,12 @@
 
 enum { OUT_W = 640, OUT_H = 480 };
 
-bool screen_portrait;
+uint32_t screen_choice;
 static uint16_t *frame;
 static uint32_t width, height;
+static volatile uint32_t turned;                /* 0, or SCREEN_TURNED_... */
+static uint32_t turn_now(void) { return width < height && screen_choice >= SCREEN_TURNED_LEFT ? screen_choice : 0; }
+static bool narrow(void) { return width < height && !turned; }
 static volatile bool menu;
 
 typedef struct { uint8_t x, y; uint16_t black[16], white[16]; } shape_t;       /* x, y: its tip; bit 15 is left */
@@ -49,15 +52,25 @@ static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_
         out->w = OUT_W;
         out->fmt = FRANK_PX_PAL8;
         out->xscale = 1;
-        if (text || width != OUT_W / 2) return;
+        if (text || (width != OUT_W / 2 && !turned)) return;
     }
-    uint32_t y = row * height / OUT_H, *to = (uint32_t *)terminal_lines[row & 3], add = pattern[row & 1];
+    const uint32_t turn = turned, wide = turn ? height : width;
+    uint32_t y = row * (turn ? width : height) / OUT_H, *to = (uint32_t *)terminal_lines[row & 3], add = pattern[row & 1];
     const uint32_t *from = (const uint32_t *)(frame + y * width);
     out->px = to;
-    out->w = width;
+    out->w = wide;
     out->fmt = FRANK_PX_RGB444;
-    out->xscale = width == OUT_W / 2 ? 2 : FRANK_XSCALE_3_2;
-    for (uint32_t n = width / 2; n--;) {        /* two pixels: 31 of 31 stays 31 with the pattern's 1 added */
+    out->xscale = wide == OUT_W / 2 ? 2 : FRANK_XSCALE_3_2;
+    if (turn) {
+        const bool right = turn == SCREEN_TURNED_RIGHT;
+        const uint16_t *p = right ? frame + (height - 1) * width + y : frame + width - 1 - y;
+        const int32_t step = right ? -(int32_t)width : (int32_t)width;
+        for (uint32_t n = wide / 2; n--; p += 2 * step) {
+            uint32_t two = p[0] | (uint32_t)p[step] << 16;
+            two = two - (two >> 4 & 0x08610861) + add;
+            *to++ = (two >> 4 & 0x0f000f00) | (two >> 3 & 0x00f000f0) | (two >> 1 & 0x000f000f);
+        }
+    } else for (uint32_t n = width / 2; n--;) { /* two pixels: 31 of 31 stays 31 with the pattern's 1 added */
         uint32_t p = *from++;
         p = p - (p >> 4 & 0x08610861) + add;
         *to++ = (p >> 4 & 0x0f000f00) | (p >> 3 & 0x00f000f0) | (p >> 1 & 0x000f000f);
@@ -65,20 +78,27 @@ static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_
     uint32_t shape = pointer.shape;
     if (!shape) return;
     const shape_t *s = &shapes[shape - 1];
-    uint32_t r = y - pointer.y + s->y, x = pointer.x - s->x;
+    const int32_t px = pointer.x, py = pointer.y;               /* the arrow itself stands upright on the monitor */
+    const int32_t at_x = !turn ? px : turn == SCREEN_TURNED_RIGHT ? (int32_t)height - 1 - py : py, at_y = !turn ? py : turn == SCREEN_TURNED_RIGHT ? px : (int32_t)width - 1 - px;
+    uint32_t r = y - at_y + s->y, x = at_x - s->x;
     if (r >= 16) return;
     uint16_t *line = (uint16_t *)terminal_lines[row & 3];
     for (uint32_t black = s->black[r], white = s->white[r], i = 0; i < 16; i++, x++, black <<= 1, white <<= 1)
-        if (x < width && (black | white) & 0x8000) line[x] = white & 0x8000 ? 0xfff : 0;
+        if (x < wide && (black | white) & 0x8000) line[x] = white & 0x8000 ? 0xfff : 0;
 }
 
 /* ---- the platform of src/ce ---- */
 
 bool screen_on(void) { return frame; }
 void plat_screen_size(int32_t *w, int32_t *h) {
-    bool portrait = frame ? width < height : screen_portrait;   /* the setting may have changed since */
+    bool portrait = frame ? width < height : screen_choice == SCREEN_AUTO ? ce_stylus : screen_choice != SCREEN_WIDE;   /* the setting may have changed since */
     *w = portrait ? 240 : 320;
     *h = portrait ? 320 : 240;
+}
+void screen_way(int *dx, int *dy) {
+    const int x = *dx, y = *dy;
+    if (turned == SCREEN_TURNED_RIGHT) { *dx = y; *dy = -x; }
+    if (turned == SCREEN_TURNED_LEFT) { *dx = -y; *dy = x; }
 }
 static void show(int16_t w) {                   /* so wide, in the middle */
     frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = 1 });
@@ -99,7 +119,8 @@ bool plat_screen(plat_screen_t *s) {
     input_start();
     frame = p;
     menu = false;
-    show(s->w < s->h ? OUT_H * 3 / 4 : OUT_W);  /* three pixels for two, or two for one */
+    turned = turn_now();
+    show(narrow() ? OUT_H * 3 / 4 : OUT_W);     /* three pixels for two, or two for one */
     frank_video_set_line_callback(convert);
     return true;
 }
@@ -107,8 +128,10 @@ void screen_menu(bool open) {
     if (!frame) return;
     if (!open) menu = false;
     if (width < height) {
-        show(open ? OUT_W : OUT_H * 3 / 4);
-        if (open) sleep_ms(40);                 /* it is from the next frame on: no line wider than its place */
+        const bool grows = open && narrow();
+        if (!open) turned = turn_now();         /* the setting may have changed; the place is as wide as it gets until now */
+        show(!open && narrow() ? OUT_H * 3 / 4 : OUT_W);
+        if (grows) sleep_ms(40);                /* it is from the next frame on: no line wider than its place */
     }
     menu = open;
 }

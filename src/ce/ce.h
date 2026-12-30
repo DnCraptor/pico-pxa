@@ -41,7 +41,10 @@ void ce_missing_forget(uint32_t of);            /* the module that was at this a
 uint32_t ce_kernel_call(uint32_t guest);
 uint32_t ce_gx_proc(const char *name);          /* gx.c: gx.dll's; 0: it has none */
 extern uint32_t ce_font_smooth;                 /* fonts.c: smooth letters: 0 the font's own idea, 1 all, 2 none */
-extern bool ce_gapi_arrow;                      /* message.c: the arrow also over a program that draws through GAPI */
+extern bool ce_stylus;                          /* module.c: the program needs gx.dll to start: a game for a Pocket PC, its 240x320 and its stylus.
+                                                 * What only looks whether there is one comes from elsewhere, with a pointer of its own (PocketSCUMM) */
+enum { CE_ARROW_AUTO, CE_ARROW_SHOWN, CE_ARROW_HIDDEN };
+extern uint32_t ce_gapi_arrow;                  /* message.c: the arrow over a program that draws through GAPI; AUTO: if ce_stylus */
 /* LoadLibrary and GetProcAddress for the DLLs that are native code; 0: there is none */
 uint32_t ce_native_dll(const WCHAR *name);
 uint32_t ce_native_proc(uint32_t module, uint32_t ordinal, const char *name);

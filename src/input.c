@@ -140,6 +140,7 @@ static void emulate(void) {
     held >>= BUTTONS;
     if (!dx && !dy && held == emulated) return;
     emulated = held;
+    screen_way(&dx, &dy);
     ce_input_mouse(dx, dy, 0, buttons | emulated);
 }
 
@@ -206,6 +207,7 @@ void input_mouse(void) {
         buttons = now;
         dx = scaled(&left.x, dx, slower);
         dy = scaled(&left.y, -dy, slower);      /* murr has it upwards */
+        screen_way(&dx, &dy);
         ce_input_mouse(dx, dy, wheel, buttons | emulated);
     }
     repeat();
