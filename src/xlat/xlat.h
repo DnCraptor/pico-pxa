@@ -1,5 +1,5 @@
 /*
- * pico-pxa: ARMv5TE (A32) -> Thumb-2 (Cortex-M33) translator.
+ * pico-pxa: ARMv5TE (A32, Thumb) -> Thumb-2 (Cortex-M33) translator.
  * SPDX-License-Identifier: MIT
  *
  * Model (docs/ARCHITECTURE.md, section 3):
@@ -9,7 +9,7 @@
  *   host r12               the translator's scratch register (T)
  *   s16-s23                the translator's own; compiled C keeps them
  *   guest addresses        host addresses ("identity"), except the window of a
- *                          fixed EXE (0x00010000...), see xlat_set_low()
+ *                          fixed EXE (0x00010000...), see xlat_set_low(); of code: bit 0 set for Thumb
  */
 #ifndef XLAT_H
 #define XLAT_H
@@ -19,7 +19,7 @@
 
 /* The guest state a trap handler sees and may change. */
 typedef struct {
-    uint32_t r[16];     /* r15: the address of the trapping instruction; on return, where to go on */
+    uint32_t r[16];     /* r15: the address of the trapping instruction, bit 0: Thumb; on return, where to go on */
     uint32_t apsr;      /* NZCVQ in bits 31..27 */
 } xlat_regs_t;
 
@@ -57,7 +57,7 @@ extern int64_t xlat_acc0;                   /* XScale's accumulator, the running
 /* Addresses [lo, hi) hold native code: a guest branch there is an API call. */
 void xlat_set_native(uint32_t lo, uint32_t hi);
 /* The program's code is in host addresses [lo, hi): a branch to anywhere else is xlat_undefined()'s,
- * with 0 for the instruction, as is one to Thumb code. */
+ * with 0 for the instruction. */
 void xlat_set_code(uint32_t lo, uint32_t hi);
 /* An EXE without relocations is linked at `lo` (0x00010000 for CE) and loaded at
  * `host`; host - lo must be a multiple of 64 KB. hi == lo: no such EXE. */
@@ -96,7 +96,8 @@ uint64_t xlat_run(uint32_t fn, uint32_t sp, const uint32_t args[4]);
 /* From an API function on such a stack or from xlat_undefined(), however deep: that xlat_run() returns this. */
 void __attribute__((noreturn)) xlat_exit(uint32_t code);
 
-/* SWI, BKPT and what the translator does not know. false: undefined instruction. */
+/* SWI, BKPT and what the translator does not know; those of Thumb code as the A32 instruction that does
+ * the same, 0xffff0000 | it if there is none. false: undefined instruction. */
 extern bool (*xlat_trap_hook)(xlat_regs_t *r, uint32_t insn);
 /* An instruction nobody handles: must not return. */
 void xlat_undefined(const xlat_regs_t *r, uint32_t insn);

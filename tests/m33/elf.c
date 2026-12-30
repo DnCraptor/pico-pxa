@@ -1,5 +1,5 @@
 /*
- * pico-pxa: runs an A32 program (an ELF for qemu's semihosting) through the translator, on
+ * pico-pxa: runs an ARM or Thumb program (an ELF for qemu's semihosting) through the translator, on
  * a Cortex-M33. The same ELF runs on qemu's own
  * PXA255 for the expected output (tests/run.sh).
  * SPDX-License-Identifier: MIT
@@ -13,7 +13,7 @@ static uint8_t arena[ARENA_KB * 1024] __attribute__((aligned(8)));
 static uint32_t heap_base;
 
 static bool swi(xlat_regs_t *r, uint32_t w) {
-    if ((w & 0x0fffffff) != 0x0f123456) return false;
+    if ((w & 0x0fffffff) != 0x0f123456 && !(w == 0xef0000ab && r->r[15] & 1)) return false;      /* SWI 0xab in Thumb code */
     uint32_t op = r->r[0], *p = XLAT_PTR(uint32_t, r->r[1]), a[4];
     switch (op) {
     case 0x01: case 0x05: case 0x06:                    /* OPEN, WRITE, READ: a pointer in the block */

@@ -1,7 +1,7 @@
 # pico-pxa
 
 Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulating the board:
-the program's own code is translated from ARMv5TE to Thumb-2 as it runs, and the API it calls is
+the program's own code, ARM and Thumb of ARMv5TE, is translated to Thumb-2 as it runs, and the API it calls is
 native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
 (commctrl), command bars, a Pocket PC's shell (AYGSHELL), drawing, GAPI, sound and a program's own DLLs; no network yet.
 
@@ -39,9 +39,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v0.90.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v0.80 to v0.81 for a small
-one, to v0.90 for a large one, to v1.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.00.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.00 to v1.01 for a small
+one, to v1.10 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows

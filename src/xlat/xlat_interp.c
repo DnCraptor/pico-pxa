@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * xlat_trap_c()    one A32 instruction with every register in memory: SWP, MRS / MSR of the
- *                  flags, XScale's 40-bit accumulator, odd forms of loads and stores.
+ *                  flags, XScale's 40-bit accumulator, odd forms of loads and stores. Of Thumb code
+ *                  only a STMIA that stores its own base comes here.
  * xlat_low_fault() one Thumb-2 load or store that hit the low window, from the fault handler.
  */
 #include "xlat.h"
@@ -170,12 +171,12 @@ static bool mul(xlat_regs_t *r, uint32_t w) {
 }
 
 void xlat_trap_c(xlat_regs_t *r, uint32_t w) {
-    uint32_t pc = xlat_at = r->r[15];
+    uint32_t pc = xlat_at = r->r[15], next = pc + (pc & 1 ? 2 : 4);
     xlat_stats.traps++;
 #ifdef TRAP_HIST
     trap_hist(w, pc);
 #endif
-    r->r[15] = pc + 4;
+    r->r[15] = next;
     if (w >> 28 != 15) {
         if ((w & 0x0fb00ff0u) == 0x01000090u) {                         /* SWP, SWPB */
             uint32_t a = r->r[w >> 16 & 15], v = r->r[w & 15], old, primask;
@@ -199,7 +200,7 @@ void xlat_trap_c(xlat_regs_t *r, uint32_t w) {
         if (xscale(r, w)) return;
     }
     r->r[15] = pc;
-    if (xlat_trap_hook && xlat_trap_hook(r, w)) { if (r->r[15] == pc) r->r[15] = pc + 4; return; }
+    if (xlat_trap_hook && xlat_trap_hook(r, w)) { if (r->r[15] == pc) r->r[15] = next; return; }
     xlat_undefined(r, w);
 }
 

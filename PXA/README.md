@@ -9,6 +9,7 @@ Copy the whole folder to the root of the card: `run` and the menu of Win+F12 loo
 | `ce-moved.exe` | the same with relocations: loaded into PSRAM at its own addresses | `exit code 7` |
 | `bench.exe` | `tests/ce/bench.c`, the speed of six kinds of code, at the fixed address | the results below |
 | `bench-moved.exe` | the same with relocations | the same results, less time |
+| `bench-thumb.exe` | the same as Thumb code, a program for ARMV4I | the same results |
 | `copy.exe` | `tests/ce/copy.c`: 600 blocks copied and filled, large ones past the cache, and compared | `0 bytes wrong`, `exit code 0` |
 | `threads.exe` | `tests/ce/threads.c`: threads, events, mutexes, semaphores, critical sections, priorities; the time of 20000 switches | every line `ok`, `0 wrong`, `exit code 0` |
 | `files.exe` | `tests/ce/files.c`: files, folders, C's streams, the registry, the calendar. Works in `\PXA\test files` and deletes it | every line `ok`, `0 wrong`, `exit code 0`; `this was run N` counts up with each run, from the registry |
@@ -18,6 +19,7 @@ Copy the whole folder to the root of the card: `run` and the menu of Win+F12 loo
 | `wave.exe` | `tests/ce/wave.c`: `waveOut`: every block back in its order and time. To be heard: a tune for 4 seconds, a high and a low tone, two tones at once | a clean tune, every line `ok`, `0 wrong`, `exit code 0`, in 5 seconds |
 | `fault.exe` | `tests/ce/fault.c`: goes wrong in the way its argument says, 1 to 8: `run fault.exe 1` | the program ends with the address and the registers, `exit code -1073741819` or `-1073741795`, and the console goes on. The next run says `the last way: 1` |
 | `dll\dll.exe` | `tests/ce/dll.c` with its DLLs in the same folder: imports, `LoadLibrary`, `GetProcAddress`, `DllMain`, threads, resources, 24 DLLs at once: `run dll/dll.exe`. With `quit` another thread ends it, with `fault` it goes wrong inside `alpha.dll` | every line `ok`, `0 wrong`, `at the end: g0+ d0+ a0+ b0+`, `exit code 0`; with `quit` 42; with `fault` `that is alpha.dll + ` an address and `exit code -1073741819` |
+| `dll\dll-thumb.exe` | the same program as Thumb code, with the same DLLs, which are ARM code | the same |
 
 The benchmark's results, whatever the time: loops `b5c12bef`, calls `000cb228`, scattered
 `0797b847`, sorting `0f03df58`, doubles `00005609`, memcpy `0000008f`.

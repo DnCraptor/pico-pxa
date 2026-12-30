@@ -333,10 +333,11 @@ void xlat_sweep_trap(uint32_t w) {
 }
 static void sweep(const ce_module_t *m) {
     static uint8_t seen[1 << 16];               /* a function's words: 1 translated, 2 a literal */
-    uint32_t fns = 0, words = 0, literals = 0, t = ticks();
+    uint32_t fns = 0, thumb = 0, words = 0, literals = 0, t = ticks();
     for (uint32_t f = 0; f + 8 <= m->pdata_size; f += 8) {
         const uint32_t *p = (const uint32_t *)(uintptr_t)(m->host + m->pdata + f);
         uint32_t start = p[0], n = p[1] >> 8 & 0x3fffff;
+        if (start && !(p[1] >> 30 & 1)) { thumb++; continue; }
         if (!start || n > sizeof seen) continue;
         const uint32_t *code = XLAT_PTR(const uint32_t, start), *gpc;
         memset(seen, 0, n);
@@ -353,6 +354,7 @@ static void sweep(const ce_module_t *m) {
         words += n;
     }
     sayf("[sweep] %u functions, %u words, %u of them literals; %u instructions left to the interpreter; timer %u\n", fns, words, literals, n_left, ticks() - t);
+    if (thumb) sayf("[sweep] %u functions of Thumb code left out\n", thumb);
     for (int i = 0; i < 64; i++) if (left[i].n) sayf("  %x %u\n", left[i].w, left[i].n);
 }
 #endif

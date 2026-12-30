@@ -6,6 +6,7 @@
     tools/cepe.py -o hello.exe --rc hello.rc hello.c        with resources (needs MinGW's windres)
     tools/cepe.py -o a.dll --dll --export 'f,g@7,h=other.k' a.c     a DLL; g has the ordinal 7, h is another DLL's k
     tools/cepe.py -o x.exe --import 'a.dll:f,g@7' x.c       that uses it; g by its ordinal
+    tools/cepe.py -o hello.exe --thumb hello.c      Thumb code, as in programs for ARMV4I
 
 Whatever the sources leave undefined is imported from COREDLL.dll, commctrl.dll or aygshell.dll by
 ordinal (src/ce/*_ord.h), or from COREDLL.dll by name if its ordinal is not known; __imp_x is the
@@ -135,12 +136,14 @@ def main():
     p.add_argument('--entry', help='WinMainCRTStartup, a DLL\'s DllMain; none: it has none')
     p.add_argument('--export', default='')
     p.add_argument('--import', dest='own', action='append', default=[])
-    p.add_argument('--machine', type=lambda s: int(s, 0), default=0x1c0, help='the processor that its header names')
+    p.add_argument('--thumb', action='store_true')
+    p.add_argument('--machine', type=lambda s: int(s, 0), help='the processor that its header names')
     p.add_argument('--cflags', default='')
     p.add_argument('--rc', help='its resources')
     p.add_argument('src', nargs='*')
     a = p.parse_args()
     a.reloc |= a.dll and bool(a.src)                        # one with resources only has nothing to relocate
+    a.machine = a.machine or (0x1c2 if a.thumb else 0x1c0)
     a.entry = a.entry or ('DllMain' if a.dll else 'WinMainCRTStartup')
     BASE = 0x10000000 if a.dll else 0x10000
     ords, dll_of = {}, {}
@@ -168,7 +171,7 @@ def main():
         if not a.src:
             a.src = [t + '/none.c']
             open(a.src[0], 'w').close()
-        run(CC + 'gcc', '-marm', '-march=armv5te', '-mfloat-abi=soft', '-mabi=apcs-gnu', '-O2', '-Wall', '-fshort-wchar', '-ffreestanding',
+        run(CC + 'gcc', '-mthumb' if a.thumb else '-marm', '-march=armv5te', '-mfloat-abi=soft', '-mabi=apcs-gnu', '-Wa,-meabi=5', '-O2', '-Wall', '-fshort-wchar', '-ffreestanding',
             '-fno-asynchronous-unwind-tables', '-nostdlib', '-r', *a.cflags.split(), *a.src, '-lgcc', '-o', t + '/a.o')
         need = sorted({re.sub('^__imp_', '', l.split()[-1]) for l in run(CC + 'nm', '-u', t + '/a.o').splitlines()}, key=lambda n: (DLLS.index(dll_of.get(n, DLLS[0])), n))
         dlls = [(d, [n for n in need if dll_of.get(n, DLLS[0]) == d]) for d in DLLS]
@@ -182,7 +185,7 @@ def main():
               f.write(f' .section .iat,"aw"\n .global __iat_end{DLLS.index(d)}\n__iat_end{DLLS.index(d)}: .word 0\n')
         size = 20 + sum(20 + (len(names) + 1) * 4 + 16 for _, names in dlls) + sum(len(n) + 4 for n in named)
         open(t + '/ld', 'w').write(LD % dict(entry='' if a.entry == 'none' else f'ENTRY({a.entry})', base=BASE, import_bytes=(size + 3) & ~3, export_bytes=export_bytes))
-        run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=gnu', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
+        run(CC + 'gcc', '-marm', '-march=armv5te', '-Wa,-meabi=5', '-nostdlib', '-Wl,-q,--no-warn-rwx-segments,-T,' + t + '/ld', t + '/a.o', t + '/i.S', '-o', t + '/a.elf')
         e = Elf(t + '/a.elf')
         end = sum(e.section('.bss')[:2])
         rsrc = (end + 0xfff) & ~0xfff

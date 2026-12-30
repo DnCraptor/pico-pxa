@@ -1,12 +1,14 @@
 /*
- * pico-pxa: ARMv5TE (A32) -> Thumb-2 (Cortex-M33) translator: regions, code cache.
+ * pico-pxa: ARMv5TE (A32, Thumb) -> Thumb-2 (Cortex-M33) translator: regions, code cache.
  * SPDX-License-Identifier: MIT
  *
  * A region is up to MAX_INSNS guest instructions reached from one entry without leaving
  * it: it runs on past conditional branches and past calls (the return address is an entry
- * of its own), so a small loop with calls in it stays in one piece.
+ * of its own), so a small loop with calls in it stays in one piece. All of it is ARM or all
+ * of it is Thumb code; bit 0 of every guest address here says which (t16.h).
  */
 #include "xlat.h"
+#include "t16.h"
 #include "t32.h"
 
 #define T 12u                       /* the scratch register; guest r12 is in S_R12 */
@@ -67,7 +69,7 @@ typedef struct {
     uint32_t base;                  /* the entry's guest address */
     uint32_t at;                    /* the host address the code will run at */
     uint32_t checks;                /* those that count: the first so many */
-    uint32_t pc;                    /* the instruction being translated */
+    uint32_t pc, pcv, next, to;     /* the instruction being translated, what r15 reads as in it, the one behind it, its target */
     uint32_t n;
     uint32_t gpc[MAX_INSNS];        /* guest address and host code of each */
     uint16_t *host[MAX_INSNS];
@@ -95,16 +97,17 @@ static bool is_const(uint32_t a) {
 }
 static inline bool is_native(uint32_t a) { return a - native_lo < native_hi - native_lo; }
 static inline uint32_t fetch(uint32_t guest) { return *XLAT_PTR(const uint32_t, guest); }
+static inline uint32_t hash_check(uint32_t g) { return (g >> 2 ^ (g & 2) << 11) & (MAX_CHECKS - 1); }
 
 static bool wants_check(const tr_t *t) {
     if (!xlat_low.size || !n_checks) return false;
-    for (uint32_t i = t->pc >> 2 & (MAX_CHECKS - 1); checks[i].guest; i = (i + 1) & (MAX_CHECKS - 1))
+    for (uint32_t i = hash_check(t->pc); checks[i].guest; i = (i + 1) & (MAX_CHECKS - 1))
         if (checks[i].guest == t->pc) return checks[i].nth <= t->checks;
     return false;
 }
 /* false: a region with the first `have` checks had this one, or there is no room for it. */
 static bool add_check(uint32_t guest, uint32_t have) {
-    uint32_t i = guest >> 2 & (MAX_CHECKS - 1);
+    uint32_t i = hash_check(guest);
     for (; checks[i].guest; i = (i + 1) & (MAX_CHECKS - 1)) if (checks[i].guest == guest) return checks[i].nth > have;
     if (n_checks >= MAX_CHECKS * 3 / 4) return false;
     checks[i].guest = guest;
@@ -205,6 +208,11 @@ static void jump_t(tr_t *t) {
     e_b(&t->e, CODE(xlat_dispatch));
     t->jumped = true;
 }
+/* ... to where a computation has put it: before ARMv7 that never changes to the other state */
+static void jump_same(tr_t *t) {
+    if (t->pc & 1) e_imm(&t->e, ORR, false, T, T, 1, 1);
+    jump_t(t);
+}
 
 /* Hand the instruction to xlat_trap_c(), which also says where to go on. */
 static void trap(tr_t *t, uint32_t insn) {
@@ -228,24 +236,39 @@ static void trap(tr_t *t, uint32_t insn) {
     t->jumped = true;
 }
 
-/* The code at a constant guest address: an import thunk (LDR r12, =slot; LDR pc, [r12], or
- * LDR pc, [pc, #n] as `slot` holds the address) is looked through. */
-static uint32_t through_thunk(uint32_t target) {
-    if (is_native(target) || (target & 3) || !is_const(xlat_map(target))) return target;
-    uint32_t a = fetch(target);
-    if ((a & 0xfffff000u) != 0xe59fc000u || fetch(target + 4) != 0xe59cf000u) return target;
-    uint32_t lit = target + 8 + (a & 0xfff);
-    if (!is_const(xlat_map(lit))) return target;
-    uint32_t slot = xlat_map(fetch(lit));
-    if ((slot & 3) || !is_const(slot)) return target;
-    uint32_t fn = *(const uint32_t *)(uintptr_t)slot;
-    return is_native(fn) || !(fn & 3) ? fn : target;    /* the API, or a DLL of the program's own */
+/* A call to a constant address goes where it ends up: through an import thunk (LDR r12, =slot; LDR pc, [r12],
+ * for ARMv4T LDR r12, [r12]; BX r12) and what linkers put between ARM and Thumb code, Microsoft's (LDR r12, =to;
+ * BX r12 and PUSH {r3}; LDR r3, =to; MOV r12, r3; POP {r3}; BX r12) and GNU's (BX pc; NOP). r12 is not set then. */
+static bool constant(uint32_t a, uint32_t *v) {
+    a = xlat_map(a);
+    if ((a & 3) || !is_const(a)) return false;
+    *v = *(const uint32_t *)(uintptr_t)a;
+    return true;
+}
+static uint32_t through_thunk(uint32_t at) {
+    for (int i = 0; i < 4 && !is_native(at); i++) {
+        uint32_t a, b, c, to;
+        if (at & 1) {
+            const uint16_t *p = XLAT_PTR(const uint16_t, at - 1);
+            if (!is_const((uint32_t)(uintptr_t)p)) break;
+            if (p[0] == 0x4778 && !(at & 2)) { at += 3; continue; }
+            if (p[0] != 0xb408 || p[1] >> 8 != 0x4b || p[2] != 0x469c || p[3] != 0xbc08 || p[4] != 0x4760) break;
+            if (!constant(((at + 5) & ~3u) + (p[1] & 0xffu) * 4, &to)) break;
+        } else {
+            if (!constant(at, &a) || !constant(at + 4, &b) || (a & 0xfffff000u) != 0xe59fc000u || !constant(at + 8 + (a & 0xfff), &to)) break;
+            if (b == 0xe59cf000u || (b == 0xe59cc000u && constant(at + 8, &c) && c == 0xe12fff1cu)) { if (!constant(to, &to)) break; }
+            else if (b != 0xe12fff1cu) break;
+        }
+        if (!is_native(to) && (to & 3) == 2) break;
+        at = to;
+    }
+    return at;
 }
 
 /* BL and its relatives. lr gets the guest's return address, never a host one: no stack
  * ever points into the arena, so it can be emptied at any time. */
 static void call_const(tr_t *t, uint32_t target) {
-    e_mov32(&t->e, 14, t->pc + 4);
+    e_mov32(&t->e, 14, t->next);
     forget(t, 14);
     jump(t, through_thunk(target));
     t->itable = false;
@@ -281,7 +304,7 @@ static void tr_alu(tr_t *t, uint32_t w) {
     bool s = w >> 20 & 1, imm = w >> 25 & 1, byreg = !imm && (w >> 4 & 1);
     bool test = op >= TST && op <= CMN, unary = op == MOV || op == MVN;
     bool logical = (0xf303u >> op) & 1;                 /* AND EOR TST TEQ ORR MOV BIC MVN */
-    uint32_t type = w >> 5 & 3, sh = w >> 7 & 31, pcv = t->pc + (byreg ? 12 : 8);
+    uint32_t type = w >> 5 & 3, sh = w >> 7 & 31, pcv = t->pcv + (byreg ? 4 : 0);
     uint32_t v = imm ? ror32(w & 0xff, (w >> 8 & 15) * 2) : 0;
 
     if (rd == 15 && !test && s) { trap(t, w); return; }                 /* returns from exceptions */
@@ -294,7 +317,7 @@ static void tr_alu(tr_t *t, uint32_t w) {
     if (konst && !imm) b <<= sh;
     konst = konst && alu_const(op, a, b, &cv);
     if (konst && !s && ((!unary && rn == 15) || (!imm && rm == 15) || rd == 15)) {
-        if (rd == 15) { jump(t, is_native(cv) ? cv : cv & ~3u); return; }
+        if (rd == 15) { jump(t, is_native(cv) ? cv : t->pc & 1 ? cv | 1 : cv & ~3u); return; }
         e_mov32(e, dst(rd), cv);
         done(t, rd);
         learn(t, rd, cv);
@@ -316,7 +339,7 @@ static void tr_alu(tr_t *t, uint32_t w) {
             if (t32_modimm(v) < 0) { o = scratch(t); e_mov32(e, o, v); e_reg(e, ADC, s, hd, hn, o, LSL, 0); }
             else e_imm(e, ADC, s, hd, hn, t32_modimm(v), v);
             drop_u(t); done(t, rd);
-            if (rd == 15) jump_t(t);
+            if (rd == 15) jump_same(t);
             return;
         }
     }
@@ -369,7 +392,7 @@ static void tr_alu(tr_t *t, uint32_t w) {
     if (rd == 13 && hd == T) e_reg(e, MOV, false, 13, 15, T, LSL, 0);
     done(t, rd);
     if (konst) learn(t, rd, cv);
-    if (rd == 15) jump_t(t);
+    if (rd == 15) jump_same(t);
 }
 
 /* ---- memory ---- */
@@ -414,18 +437,12 @@ static void tr_mem(tr_t *t, uint32_t w, uint32_t k, bool load, bool immoff, uint
     if (wb && (rn == 15 || rn == rt || (rn == 13 && !immoff && !(type == LSL && sh < 4)))) { trap(t, w); return; }
 
     /* A constant address: literals, the import table, globals of a fixed EXE */
-    if (immoff && !wb && known_reg(t, rn, t->pc + 8, &a)) {
+    if (immoff && !wb && known_reg(t, rn, t->pcv, &a)) {
         a += (uint32_t)o;
         h = xlat_map(a);
         if (k == K_LDR && !(h & 3) && is_const(h)) {
             uint32_t v = *(const uint32_t *)(uintptr_t)h;
-            if (rt == 15) {
-                if (v & 1 && !is_native(v)) {
-                    e_mov32(e, T, v);
-                    jump_t(t);
-                } else jump(t, v);
-                return;
-            }
+            if (rt == 15) { jump(t, v); return; }
             uint32_t d = dst(rt);
             e_mov32(e, d == 13 ? T : d, v);
             if (d == 13) e_reg(e, MOV, false, 13, 15, T, LSL, 0);
@@ -434,7 +451,7 @@ static void tr_mem(tr_t *t, uint32_t w, uint32_t k, bool load, bool immoff, uint
             return;
         }
         if (rn == 15 || const_addr(a, &h)) {
-            uint32_t s = scratch(t), d = load ? dst(rt) : src(t, rt, t->pc + 8);
+            uint32_t s = scratch(t), d = load ? dst(rt) : src(t, rt, t->pcv);
             e_mov32(e, s, h);
             e_mem(e, k, d, s, 0);
             drop_u(t);
@@ -444,9 +461,9 @@ static void tr_mem(tr_t *t, uint32_t w, uint32_t k, bool load, bool immoff, uint
     }
 
     bool chk = rn != 13 && wants_check(t);
-    uint32_t d = load ? dst(rt) : src(t, rt, t->pc + 8);
-    uint32_t hn = src(t, rn, t->pc + 8), hm = 0;
-    if (!immoff) hm = src_nosp(t, rm, t->pc + 8);
+    uint32_t d = load ? dst(rt) : src(t, rt, t->pcv);
+    uint32_t hn = src(t, rn, t->pcv), hm = 0;
+    if (!immoff) hm = src_nosp(t, rm, t->pcv);
 
     if (chk) {
         uint32_t s = (hn == T && !wb) || !t->t_busy ? T : scratch(t);
@@ -589,7 +606,7 @@ static void tr_ldm(tr_t *t, uint32_t w) {
             } else {
                 uint32_t h = r;
                 if (r == 12) { h = T; e_from_s(e, T, S_R12); }
-                else if (r == 15) { h = T; e_mov32(e, T, t->pc + 8); }
+                else if (r == 15) { h = T; e_mov32(e, T, t->pcv); }
                 else if (r == 13) { h = T; e_addi(e, T, 13, -moved); }
                 e_mem(e, K_STR, h, hn, o);
             }
@@ -716,12 +733,14 @@ static void tr_insn(tr_t *t, uint32_t w) {
                 uint32_t rm = w & 15, v;
                 bool link = w >> 5 & 1;
                 t->used = 1u << rm;
-                if (known_reg(t, rm, t->pc + 8, &v) && (is_native(v) || !(v & 3)) && link) { call_const(t, v); return; }
-                if (known_reg(t, rm, t->pc + 8, &v) && (is_native(v) || !(v & 3))) { jump(t, v); return; }
+                if (known_reg(t, rm, t->pcv, &v) && (is_native(v) || (v & 3) != 2)) {
+                    if (link) call_const(t, v); else jump(t, v);
+                    return;
+                }
                 if (rm == 12) e_from_s(e, T, S_R12);
-                else if (rm == 15) e_mov32(e, T, t->pc + 8);
+                else if (rm == 15) e_mov32(e, T, t->pcv);
                 else e_reg(e, MOV, false, T, 15, rm, LSL, 0);
-                if (link) e_mov32(e, 14, t->pc + 4);
+                if (link) e_mov32(e, 14, t->next);
                 jump_t(t);
                 return;
             }
@@ -746,12 +765,10 @@ static void tr_insn(tr_t *t, uint32_t w) {
     case 4:
         tr_ldm(t, w);
         return;
-    case 5: {
-        uint32_t target = t->pc + 8 + ((uint32_t)((int32_t)(w << 8) >> 6));
-        if (w >> 24 & 1) call_const(t, target);
-        else jump(t, target);
+    case 5:
+        if (w >> 24 & 1) call_const(t, t->to);
+        else jump(t, t->to);
         return;
-    }
     default:
         trap(t, w);                                                     /* coprocessors, SWI */
     }
@@ -763,7 +780,7 @@ static void tr_insn(tr_t *t, uint32_t w) {
 static int falls_through(uint32_t w, uint32_t prev) {
     bool always = w >> 28 == 14, lr_set = prev == 0xe1a0e00fu;          /* MOV lr, pc */
     int yes = always ? 0 : 1;
-    if (w >> 28 == 15) return (w & 0x0d70f000u) == 0x0550f000u ? 1 : (w >> 25 & 7) == 5 ? 2 : 0;    /* PLD, BLX imm */
+    if (w >> 28 == 15) return (w & 0x0d70f000u) == 0x0550f000u;         /* PLD */
     switch (w >> 25 & 7) {
     case 0:
         if ((w & 0x0fffffd0u) == 0x012fff10u) return w >> 5 & 1 || lr_set ? 2 : yes;
@@ -786,24 +803,24 @@ static int falls_through(uint32_t w, uint32_t prev) {
 
 /* Which instructions the region has, and where its branches land. */
 static void scan(tr_t *t) {
-    uint32_t want[MAX_INSNS], nw = 0, pc = t->base, prev = 0;
+    uint32_t want[MAX_INSNS], nw = 0, pc = t->base, prev = 0, reach = MAX_INSNS * (pc & 1 ? 2 : 4);
     bool ret = false;
     t->n = 0;
     while (t->n < MAX_INSNS) {
-        uint32_t w = fetch(pc), i = t->n++;
+        insn_t in;
+        insn_at(pc, &in);
+        uint32_t w = in.w, i = t->n++;
         t->gpc[i] = pc;
         t->leader[i] = ret ? 2 : 0;
         t->made[i] = 0;
         ret = false;
-        if ((w >> 25 & 7) == 5 && w >> 28 != 15) {
-            uint32_t to = pc + 8 + ((uint32_t)((int32_t)(w << 8) >> 6));
-            if (to - t->base < MAX_INSNS * 4 && nw < MAX_INSNS) want[nw++] = to;
-        }
+        /* No region is longer: the last piece begins within `reach` */
+        if ((w >> 25 & 7) == 5 && w >> 28 != 15 && in.to - t->base < MAX_INSNS * 8) want[nw++] = in.to;
         int go = falls_through(w, prev);
         prev = w;
-        if (go) { ret = go == 2; pc += 4; continue; }
+        if (go) { ret = go == 2; pc += in.len; continue; }
         uint32_t next = 0xffffffffu;                    /* the nearest branch target ahead */
-        for (uint32_t j = 0; j < nw; j++) if (want[j] > pc && want[j] < next) next = want[j];
+        for (uint32_t j = 0; j < nw; j++) if (want[j] > pc && want[j] < next && want[j] - t->base < reach && !((want[j] ^ pc) & 1)) next = want[j];
         if (next == 0xffffffffu) break;
         pc = next;
         prev = 0;
@@ -829,14 +846,20 @@ static bool make(tr_t *t, uint32_t guest, uint16_t *out, uint16_t *end, const ui
     t->known = 0;
     t->it_p = 0;
     t->jumped = false;
+    t->next = 0;
     uint32_t one = 0;
 
     for (uint32_t i = 0; i < t->n && !e->full; i++) {
-        uint32_t pc = t->gpc[i], w = fetch(pc), cond = w >> 28;
+        uint32_t pc = t->gpc[i];
+        insn_t in;
+        insn_at(pc, &in);
+        uint32_t w = in.w, cond = w >> 28;
         bool head = i == 0 || t->leader[i];
+        if (head || t->next != pc) { t->known = 0; t->it_p = 0; }
         t->pc = pc;
-        if (head) { t->known = 0; t->it_p = 0; }
-        else if (t->gpc[i - 1] != pc - 4) { t->known = 0; t->it_p = 0; }
+        t->pcv = in.pcv;
+        t->next = pc + in.len;
+        t->to = in.to;
         t->host[i] = e->p;
         t->made[i] = 1;
         t->jumped = false;
@@ -845,10 +868,10 @@ static bool make(tr_t *t, uint32_t guest, uint16_t *out, uint16_t *end, const ui
         if (cond == 15) {
             cond = 14;
             t->it_p = 0;
-            if ((w & 0x0d70f000u) != 0x0550f000u) { t->u_busy = false; trap(t, w); }  /* BLX imm: Thumb */
+            if ((w & 0x0d70f000u) != 0x0550f000u) { t->u_busy = false; trap(t, w); }
             else if (head) t32(e, 0xf3af, 0x8000);                      /* PLD: nothing, or NOP.W */
         } else if (cond != 14 && (w >> 24 & 15) == 10) {                /* Bcc */
-            uint32_t to = pc + 8 + ((uint32_t)((int32_t)(w << 8) >> 6));
+            uint32_t to = in.to;
             int j = region_index(t, to);
             uint16_t *p = e->p;
             t32(e, 0, 0);
@@ -919,11 +942,10 @@ static bool make(tr_t *t, uint32_t guest, uint16_t *out, uint16_t *end, const ui
         }
         if (e->n - n0 == 1) one++;
         /* The region ends here, but control does not */
-        if ((i + 1 == t->n || t->gpc[i + 1] != pc + 4) && !(t->jumped && cond == 14)) {
+        if ((i + 1 == t->n || t->gpc[i + 1] != t->next) && !(t->jumped && cond == 14)) {
             t->it_p = 0;
             t->itable = false;
-            t->pc = pc;
-            jump(t, pc + 4);
+            jump(t, t->next);
         }
     }
     uint32_t body_insns = e->n;
@@ -1083,7 +1105,7 @@ static void find_room(void) {
 
 /* The host code of a guest address, made now if there is none. */
 static uint32_t resolve(uint32_t g) {
-    if (g == RET_MAGIC) return (uint32_t)(uintptr_t)CODE(xlat_leave);
+    if ((g & ~1u) == RET_MAGIC) return (uint32_t)(uintptr_t)CODE(xlat_leave);
     uint32_t h = find(g);
     if (h) return h;
     xlat_at = g;
@@ -1099,7 +1121,7 @@ static uint32_t resolve(uint32_t g) {
         enter(g, h);
         return h;
     }
-    if (g & 3 || xlat_map(g) - code_lo >= code_size) {  /* Thumb code: not yet; or no code at all */
+    if ((g & 3) == 2 || xlat_map(g) - code_lo >= code_size) {           /* no code there */
         xlat_regs_t r = { .r[15] = g };
         xlat_undefined(&r, 0);
     }
@@ -1107,7 +1129,7 @@ static uint32_t resolve(uint32_t g) {
     tr.checks = n_checks;
     for (bool flushed = false; !make(&tr, g, arena_p, room, arena_p);) {
         if (next_piece()) continue;
-        if (flushed) xlat_undefined(&(xlat_regs_t){ .r[15] = g }, fetch(g));
+        if (flushed) xlat_undefined(&(xlat_regs_t){ .r[15] = g }, ~0u); /* it does not fit into an empty arena */
         xlat_flush();
         flushed = true;
     }
@@ -1167,7 +1189,7 @@ uint32_t xlat_guest_pc(uint32_t host) {
     if (!r || !redo(r)) return 0;
     uint32_t g = 0;
     for (uint32_t k = 0; k < again.n; k++) if (place(r, k) <= host) g = again.gpc[k];
-    return g;
+    return g & ~1u;
 }
 
 /* The instruction at `host` used a low pointer: from now on with an address check. Its

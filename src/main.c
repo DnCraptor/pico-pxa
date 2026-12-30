@@ -145,14 +145,16 @@ static void __attribute__((naked)) isr_low_window(void) {
 }
 
 void xlat_undefined(const xlat_regs_t *r, uint32_t insn) {
+    bool thumb = r->r[15] & 1, half = thumb && insn >> 16 == 0xffff;
     if (insn) {
-        printf("undefined instruction %08lx at %08lx\n", (unsigned long)insn, (unsigned long)r->r[15]);
+        printf("undefined instruction %0*lx at %08lx%s\n", half ? 4 : 8, (unsigned long)(half ? insn & 0xffff : insn), (unsigned long)(r->r[15] & ~1u),
+               thumb ? " (Thumb)" : "");
         for (int i = 0; i < 15; i++) printf(" r%d=%08lx%s", i, (unsigned long)r->r[i], i % 5 == 4 ? "\n" : "");
     } else {                                    /* xlat_rt.S has put r0-r5, the address and lr there */
         const uint32_t *sp;
         __asm__ volatile("mrs %0, psp" : "=r"(sp));
-        printf("the program went to %08lx, where there is no ARM code%s; lr=%08lx r0=%08lx r1=%08lx\n", (unsigned long)r->r[15],
-               r->r[15] & 1 ? " (Thumb?)" : "", (unsigned long)sp[7], (unsigned long)sp[0], (unsigned long)sp[1]);
+        printf("the program went to %08lx, where there is no %s code; lr=%08lx r0=%08lx r1=%08lx\n", (unsigned long)r->r[15],
+               thumb ? "Thumb" : "ARM", (unsigned long)sp[7], (unsigned long)sp[0], (unsigned long)sp[1]);
     }
     if (last.stage != RUNNING) panic("undefined instruction, no program");
     xlat_exit((uint32_t)CE_ILLEGAL_INSTRUCTION);

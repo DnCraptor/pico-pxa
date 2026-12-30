@@ -176,11 +176,13 @@ u32 ce_fopen(u32 name, u32 mode) {
     return ce__wfopen((u32)(uintptr_t)wide, (u32)(uintptr_t)m);
 }
 int ce_fclose(u32 file) {
-    stream_t *f = G(stream_t, file);
-    if (!file) return END;
+    stream_t *f = G(stream_t, file), **p = &open_streams;
+    if (f >= std && f < std + 3) return let_go(f);
+    while (*p && *p != f) p = &(*p)->next;
+    if (!*p) return END;                        /* closed already: what was there may be someone else's now */
     int r = let_go(f);
-    if (f->std) return r;
-    for (stream_t **p = &open_streams; *p; p = &(*p)->next) if (*p == f) { *p = f->next; plat_free(f); break; }
+    *p = f->next;
+    plat_free(f);
     return r;
 }
 u32 ce__wfreopen(u32 name, u32 mode, u32 file) {

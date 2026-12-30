@@ -65,6 +65,20 @@ static void matrix(void) {
     printf("matrix %.12g %.12g %.12g\n", r[0][0], r[3][7], r[11][11]);
 }
 
+/* A loop further from the region's beginning than its instructions are long. Until v0.90 it was no entry: the second
+ * round had the constants of the first. In ARM and in Thumb code: 1 + 10 + 100 + 1000. */
+int far_arm(void), far_thumb(void);
+#define FAR(name, mode, skip, nops) __asm__(".syntax unified\n .text\n .balign 4\n " mode "\n .type " name ", %function\n .global " name "\n" name ":\n" \
+    " b 1f\n .space " skip "\n1: .rept " nops "\n mov r8, r8\n .endr\n ldr r1, 5f\n movs r0, #0\n movs r2, #4\n2: ldr r3, [r1]\n adds r1, r1, #4\n" \
+    " adds r0, r0, r3\n subs r2, r2, #1\n bne 2b\n bx lr\n .balign 4\n5: .word 6f\n6: .word 1, 10, 100, 1000\n");
+FAR("far_arm", ".arm", "200", "14")
+FAR("far_thumb", ".thumb\n .thumb_func", "100", "14")
+#ifdef __thumb__
+__asm__(".thumb");
+#else
+__asm__(".arm");
+#endif
+
 int main(void) {
     static int a[2000];
     uint32_t x = 1;
@@ -98,5 +112,6 @@ int main(void) {
     for (char *p = s; *p; p++) if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 32);
     memmove(s + 3, s, strlen(s) + 1);
     printf("%s %d %d\n", s, atoi("-1234"), memcmp(s, "TRA", 3));
+    printf("loops %d %d\n", far_arm(), far_thumb());
     return 0;
 }

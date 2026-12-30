@@ -691,7 +691,7 @@ bool ce_fault(u32 *frame, const u32 *r4_11, u32 exc_return, ce_fault_t *f) {
     f->cfsr = cfsr;                             /* MMFAR, BFAR: if they are valid */
     f->address = cfsr >> 7 & 1 ? *(volatile u32 *)0xe000ed34 : cfsr >> 15 & 1 ? *(volatile u32 *)0xe000ed38 : 0;
     f->guest = xlat_guest_pc(pc);
-    if (!f->guest) f->guest = xlat_at;
+    if (!f->guest) f->guest = xlat_at & ~1u;                        /* bit 0: Thumb code */
     /* On the main stack the translator and the interpreter run, on the program's its own code and the
      * API with what the program gave it. In an interrupt it is not the program's fault. */
     if (!running || !(exc_return >> 3 & 1)) return false;

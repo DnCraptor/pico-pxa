@@ -219,6 +219,7 @@ static void streams(void) {
         else { data[at] = (unsigned char)i; ok &= fputc(i, s) == (i & 255) && fwrite(data + at + 1, 1, k, s) == k; }
     }
     check("large and small pieces", ok && !fclose(s));
+    check("closing it again, or what is no stream", fclose(s) == -1 && fclose((FILE *)1) == -1);
     s = _wfreopen(DIR L"\\out.txt", L"w", _getstdfilex(1));
     printf("not on the screen\n");
     fclose(_getstdfilex(1));

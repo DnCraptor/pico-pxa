@@ -36,8 +36,13 @@ int WinMainCRTStartup(void *instance, void *before, const WCHAR *line) {
     if (now == 3) deep(&depth);
     if (now == 4) ((void (*volatile)(void))0)();
     if (now == 5) ((void (*volatile)(void))0x7ffffff0)();
+#ifdef __thumb__
+    if (now == 6) __asm__ volatile(".short 0xde00");
+    if (now == 7) __asm__ volatile("mov r0, #7\n\tlsl r0, #28\n\tldmia r0!, {r1-r6}" ::: "r0", "r1", "r2", "r3", "r4", "r5", "r6", "cc");
+#else
     if (now == 6) __asm__ volatile(".word 0xe7f000f0");
     if (now == 7) __asm__ volatile("mov r0, #0x70000000\n\tldmia r0, {r1-r6}" ::: "r0", "r1", "r2", "r3", "r4", "r5", "r6");
+#endif
     if (now == 8) memcpy(large, (const void *)0x70001234, 400);
     printf("it goes on: WRONG\n");
     return 1;

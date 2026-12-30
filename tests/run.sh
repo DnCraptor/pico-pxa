@@ -1,6 +1,6 @@
 #!/bin/bash
 # pico-pxa: the translator against qemu's PXA255, and CE programs on the native API.
-#   tests/run.sh [SEEDS]     random instruction tests with that many seeds (default 20)
+#   tests/run.sh [SEEDS]     random instruction tests with that many seeds (default 20), as many of Thumb code
 #   ARENA_KB=24 tests/run.sh           a small arena: many flushes
 #   DEFS=-DTRAP_HIST tests/run.sh      also says which instructions are interpreted, and how often
 #   tests/run.sh exe FILE [ARGUMENTS]  runs a CE program (ARM), whatever it needs. FILE.img, 2 MB or more, is its card,
@@ -18,10 +18,10 @@ cd "$(dirname "$0")"
 if [ "$MODE" = pxa ]; then
     exe() { python3 ../tools/cepe.py -o "../PXA/$1.exe" "${@:2}"; }
     exe ce-fixed ce/hello.c; exe ce-moved --reloc ce/hello.c
-    exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c
+    exe bench ce/bench.c; exe bench-moved --reloc ce/bench.c; exe bench-thumb --thumb ce/bench.c
     exe copy ce/copy.c; exe threads ce/threads.c; exe files ce/files.c; exe fault ce/fault.c; exe window ce/window.c; exe wave ce/wave.c
     exe dialog --rc ce/dialog.rc ce/dialog.c; exe common --rc ce/common.rc ce/common.c
-    mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll dll.exe
+    mkdir -p ../PXA/dll; bash dlls.sh ../PXA/dll "dll.exe dll-thumb.exe"
     exit
 fi
 SEEDS=${1:-20}; CASES=${CASES:-400}
@@ -56,14 +56,15 @@ build_ce ce & P2=$!
 wait $P1; wait $P2; wait $P3
 if [ -n "$MODE" ]; then
     # Rounds 2 to 5, so that starting and translating do not count. The timer: 50 instructions.
-    for n in 1 5; do for at in low high; do
-        L=$LOW; [ $at = high ] && L=$HIGH
+    for n in 1 5; do for at in low high low-thumb high-thumb; do
+        case $at in low*) L=$LOW;; *) L=$HIGH;; esac; case $at in *thumb) L="$L -mthumb";; esac
         $G $L -DN=$n guest/bench.c -o "$B/bench-$at-$n.elf"
         m33 xlat "$B/bench-$at-$n.elf" 2>&1 | sed -n 's/.*timer //p' > "$B/bench-$at-$n.t" &
-    done; qemu-arm -cpu pxa255 -one-insn-per-tb -d exec,nochain -D /dev/stderr "$B/bench-low-$n.elf" 2>&1 >/dev/null | grep -c '^Trace' > "$B/bench-$n.g" & done
+    done; for t in '' -thumb; do qemu-arm -cpu pxa255 -one-insn-per-tb -d exec,nochain -D /dev/stderr "$B/bench-low$t-$n.elf" 2>&1 >/dev/null | grep -c '^Trace' > "$B/bench$t-$n.g" & done; done
     wait
-    g=$(($(cat "$B/bench-5.g") - $(cat "$B/bench-1.g")))
-    for at in high low; do
+    for at in high low high-thumb low-thumb; do
+        t=; case $at in *thumb) t=-thumb;; esac
+        g=$(($(cat "$B/bench$t-5.g") - $(cat "$B/bench$t-1.g")))
         h=$((($(cat "$B/bench-$at-5.t") - $(cat "$B/bench-$at-1.t")) * 50))
         echo "$at: $g guest instructions, $h host, $((h * 100 / g))/100"
     done
@@ -81,21 +82,24 @@ check() { # name [the name of the one whose output is expected]
     grep -v '^\[xlat\]' "$B/$1.out" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$B/$1.got"
     verdict $1 "$B/${2:-$1}.want"
 }
-one_prog() { # both, in turn: the second is compared with the first one's output
-    local at L ref bad=0
-    for at in low high; do
-        L=$LOW; ref=; [ $at = high ] && { L=$HIGH; ref=prog-low; }      # qemu-user has no heap for an ELF up there
+one_prog() { # all, in turn: the others are compared with the first one's output
+    local at L ref= bad=0
+    for at in low high thumb thumb-high; do
+        L=$LOW; case $at in *high) L=$HIGH;; esac                       # qemu-user has no heap for an ELF up there
+        case $at in thumb*) L="$L -mthumb";; esac                       # with newlib as Thumb code, too
         $G $L guest/prog.c -o "$B/prog-$at.elf" -lm
         check prog-$at $ref || bad=1
+        ref=prog-low
     done
     return $bad
 }
-one_seed() {
+one_seed() { # seed [thumb]
     # a stack inside a fixed EXE's own data is what the low window cannot have (docs, 3.4)
-    local s=$1 at=low L=$LOW SP=; [ $((s % 2)) = 0 ] && { at=high; L="$HIGH -DOWN_STACK"; SP=sp; }
-    python3 guest/gen_random.py "$s" "$CASES" $SP > "$B/r$s.S"
-    $G $L guest/random_main.c guest/random_rt.S "$B/r$s.S" -o "$B/r$s-$at.elf"
-    check "r$s-$at"
+    local s=$1 n=${2:0:1}$1 at=low L=$LOW SP=; [ $((s % 2)) = 0 ] && { at=high; L="$HIGH -DOWN_STACK"; SP=sp; }
+    n=${n/#$s/r$s}
+    python3 guest/gen_random.py "$s" "$CASES" $SP $2 > "$B/$n.S"
+    $G $L guest/random_main.c guest/random_rt.S "$B/$n.S" -o "$B/$n-$at.elf"
+    check "$n-$at"
 }
 one_ce() { # a CE program (PE), against a text checked by hand
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:2}" ce/hello.c || { echo "FAIL $1"; return 1; }
@@ -130,7 +134,7 @@ one_common() { # name harness [--reloc]: with a card, for the dialogs that ask f
     python3 ../tools/cepe.py -o "$B/$1.exe" "${@:3}" --rc ce/common.rc ce/common.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" && timeout 60 bash -c "m33 $2 '$B/$1.exe' quick" > "$B/$1.out" 2>&1 || true
     if grep -q '^exit code 0' "$B/$1.out" && grep -q 'to write over: ok' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out")"; else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-one_dll() { # name harness [--reloc]: with its DLLs on the card; the program ends by itself, by another thread, by a DLL's fault
+one_dll() { # name harness [--reloc] [--thumb]: with its DLLs on the card; the program ends by itself, by another thread, by a DLL's fault
     local d="$B/$1" i; rm -rf "$d"; mkdir -p "$d"; bash dlls.sh "$d" dll.exe "${@:3}" || { echo "FAIL $1"; return 1; }
     for i in "$d"/*.dll; do realpath "$i"; done > "$d/dll.exe.card"
     for i in normal quit fault; do truncate -s 0 "$d/dll.exe.img"; truncate -s 2M "$d/dll.exe.img"; timeout 60 bash -c "m33 $2 '$d/dll.exe' $i" > "$B/$1-$i.out" 2>&1 || true; done
@@ -150,15 +154,15 @@ one_files() { # name harness [--reloc]: twice with the same card, on which the r
     if [ "$(grep -c '^exit code 0' "$B/$1.out")" = 2 ] && grep -q 'this was run 2' "$B/$1.out"; then echo "ok   $1  $(grep '^\[xlat\] regions' "$B/$1.out" | tail -1)"
     else echo "FAIL $1"; grep -v ': ok' "$B/$1.out"; return 1; fi
 }
-one_fault() { # the program ends, its file is closed, and the next one runs
-    python3 ../tools/cepe.py -o "$B/fault.exe" ce/fault.c && rm -f "$B/fault.exe.img" && truncate -s 2M "$B/fault.exe.img" || return 1
-    for i in 1 2 3 4 5 6 7 8 0; do timeout 60 bash -c "m33 ce '$B/fault.exe' $i" || true; done > "$B/fault.out" 2>&1
-    if grep '^the last\|^exit' "$B/fault.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/fault.got"; then echo "ok   fault  $(grep -c '^fault: ' "$B/fault.out") faults"
-    else echo "FAIL fault"; cat "$B/fault.got" "$B/fault.out"; return 1; fi
+one_fault() { # name [--thumb]: the program ends, its file is closed, and the next one runs
+    python3 ../tools/cepe.py -o "$B/$1.exe" "${@:2}" ce/fault.c && rm -f "$B/$1.exe.img" && truncate -s 2M "$B/$1.exe.img" || return 1
+    for i in 1 2 3 4 5 6 7 8 0; do timeout 60 bash -c "m33 ce '$B/$1.exe' $i" || true; done > "$B/$1.out" 2>&1
+    if grep '^the last\|^exit' "$B/$1.out" | sed 's/^exit code //' | diff - ce/fault.want > "$B/$1.got"; then echo "ok   $1  $(grep -c '^fault: ' "$B/$1.out") faults"
+    else echo "FAIL $1"; cat "$B/$1.got" "$B/$1.out"; return 1; fi
 }
 export -f m33 pxa verdict check one_prog one_seed one_ce one_copy one_flash one_threads one_files one_fault one_window one_dialog one_common one_dll one_wave
 export B G LOW HIGH CASES
-{ echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
+{ echo one_prog; echo one_copy; echo one_flash flash ce 4; echo one_flash flash-hard hard 3; echo one_fault fault; echo one_ce ce-fixed; echo one_ce ce-moved --reloc; echo one_ce ce-named --reloc --by-name
   echo one_files files ce; echo one_files files-hard hard --reloc
   echo one_window window ce; echo one_window window-hard hard; echo one_window window-hard-moved hard --reloc
   echo one_dialog dialog ce; echo one_dialog dialog-hard hard; echo one_dialog dialog-hard-moved hard --reloc
@@ -166,4 +170,7 @@ export B G LOW HIGH CASES
   echo one_dll dll ce; echo one_dll dll-hard hard; echo one_dll dll-hard-moved hard --reloc
   echo one_wave wave ce; echo one_wave wave-hard hard --reloc
   echo one_threads threads ce; echo one_threads threads-hard hard; echo one_threads threads-hard-moved hard --reloc
-  seq -f 'one_seed %.0f' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'
+  echo one_ce thumb --thumb; echo one_ce thumb-moved --reloc --thumb; echo one_files files-thumb hard --thumb; echo one_window window-thumb hard --thumb
+  echo one_dialog dialog-thumb hard --reloc --thumb; echo one_common common-thumb hard --thumb; echo one_dll dll-thumb hard --thumb
+  echo one_threads threads-thumb hard --thumb; echo one_threads threads-thumb-moved hard --reloc --thumb; echo one_fault fault-thumb --thumb
+  seq -f 'one_seed %.0f' 1 "$SEEDS"; seq -f 'one_seed %.0f thumb' 1 "$SEEDS"; } | xargs -P "$(nproc)" -I{} bash -c '{}'
