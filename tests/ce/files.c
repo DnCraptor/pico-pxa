@@ -185,6 +185,28 @@ static void files(void) {
     printf("%u bytes written in %u ms, read in %u ms\n", SIZE, t2 - t, t3 - t2);
 }
 
+/* A file open twice: who opens it says what the others may do */
+static void shared(void) {
+    enum { READ_WRITE = (int)(GENERIC_READ | GENERIC_WRITE) };
+    const WCHAR *name = DIR L"\\shared.dat";
+    HANDLE h = CreateFileW(name, (DWORD)READ_WRITE, 3, 0, CREATE_ALWAYS, 0, 0), g = CreateFileW(DIR L"\\SHARED.DAT", (DWORD)READ_WRITE, 3, 0, OPEN_EXISTING, 0, 0);
+    check("a file open twice", h != NONE && g != NONE && WriteFile(h, data, 5000, &n, 0) && GetFileSize(g, 0) == 5000 && all_read(g, 0, 3000));
+    check("each has its place in it", SetFilePointer(h, 0, 0, 1) == 5000 && WriteFile(h, data + 5000, 1000, &n, 0) && ReadFile(g, back, 3000, &n, 0) && n == 3000 && !memcmp(back, data + 3000, 3000));
+    check("not if one wants it alone", CreateFileW(name, GENERIC_READ, 1, 0, OPEN_EXISTING, 0, 0) == NONE && GetLastError() == 32);
+    check("the other one stays open", CloseHandle(h) && WriteFile(g, "end", 3, &n, 0) && all_read(g, 100, 5900) && GetFileSize(g, 0) == 6003 && !DeleteFileW(name) && GetLastError() == 32 && CloseHandle(g));
+    h = CreateFileW(name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    check("open alone", h != NONE && CreateFileW(name, GENERIC_READ, 3, 0, OPEN_EXISTING, 0, 0) == NONE && GetLastError() == 32 && CreateFileW(name, GENERIC_WRITE, 3, 0, OPEN_EXISTING, 0, 0) == NONE && CloseHandle(h));
+    h = CreateFileW(name, GENERIC_READ, 1, 0, OPEN_EXISTING, 0, 0);
+    check("only to be read", h != NONE && CreateFileW(name, GENERIC_WRITE, 3, 0, OPEN_EXISTING, 0, 0) == NONE && GetLastError() == 32 && (g = CreateFileW(name, GENERIC_READ, 1, 0, OPEN_EXISTING, 0, 0)) != NONE && all_read(g, 0, 6000) && all_read(h, 7, 5900) && CloseHandle(h) && CloseHandle(g));
+    h = CreateFileW(name, GENERIC_READ, 3, 0, OPEN_EXISTING, 0, 0);
+    int ok = all_read(h, 0, 500);
+    g = CreateFileW(name, GENERIC_WRITE, 3, 0, OPEN_EXISTING, 0, 0);
+    check("then one to write", ok && g != NONE && SetFilePointer(g, 500, 0, 0) == 500 && WriteFile(g, "abc", 3, &n, 0) && ReadFile(h, back, 4, &n, 0) && n == 4 && !memcmp(back, "abc", 3) && back[3] == data[503]);
+    check("it does not write", !WriteFile(h, back, 1, &n, 0) && GetLastError() == 5 && !ReadFile(g, back, 1, &n, 0) && GetLastError() == 5 && CloseHandle(g));
+    g = CreateFileW(name, GENERIC_WRITE, 3, 0, CREATE_ALWAYS, 0, 0);
+    check("a new file in its place", g != NONE && GetLastError() == 183 && !GetFileSize(h, 0) && ReadFile(h, back, 1, &n, 0) && !n && CloseHandle(h) && CloseHandle(g) && DeleteFileW(name));
+}
+
 static void streams(void) {
     char line[100], word[20];
     int a = 0, b = 0, ok;
@@ -314,6 +336,7 @@ static void calendar(void) {
 int WinMainCRTStartup(void) {
     unsigned t = GetTickCount();
     files();
+    shared();
     streams();
     registry();
     dates();

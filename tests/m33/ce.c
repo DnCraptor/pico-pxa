@@ -28,7 +28,8 @@ static uint8_t arena[ARENA_KB * 1024] __attribute__((aligned(8)));
 typedef struct { uint32_t size, want; } block_t;
 
 static uint32_t HEAP_LO = POOL_LO, rom_blocks, used, most;      /* bytes in blocks: now, at most */
-static void heap_init(void) { *(block_t *)HEAP_LO = (block_t){ HEAP_HI - HEAP_LO, 0 }; used = most = 0; }
+static uint32_t low;                            /* no block before it is free */
+static void heap_init(void) { *(block_t *)HEAP_LO = (block_t){ HEAP_HI - HEAP_LO, 0 }; used = most = 0; low = HEAP_LO; }
 #ifndef ROM_MOST
 #define ROM_MOST (FLASH_HI - FLASH_LO)          /* less: a smaller chip, only a part of the code fits */
 #endif
@@ -53,10 +54,12 @@ void *plat_alloc(uint32_t n, uint32_t align) {
     uint32_t need = ((n + 7) & ~7u) + sizeof(block_t);
     if (n > HEAP_HI - HEAP_LO) return NULL;
     if (align < 8) align = 8;
-    for (uint32_t p = HEAP_LO; p < HEAP_HI;) {
+again:
+    for (uint32_t p = low, first = 1; p < HEAP_HI;) {
         block_t *b = (block_t *)(uintptr_t)p;
         uint32_t size = b->size & ~1u;
         if (!(b->size & 1)) {
+            if (first) { low = p; first = 0; }
             for (block_t *k; p + size < HEAP_HI && !((k = (block_t *)(uintptr_t)(p + size))->size & 1);) size += k->size;
             b->size = size;
             uint32_t at = ((p + sizeof *b + align - 1) & ~(align - 1)) - sizeof *b;
@@ -71,6 +74,7 @@ void *plat_alloc(uint32_t n, uint32_t align) {
         }
         p += size;
     }
+    if (ce_memory_short(n + align)) goto again;
     sayf("no memory for %u bytes\n", n);
     return NULL;
 }
@@ -84,6 +88,17 @@ void plat_free(void *p) {
     memset(p, 0xdd, block(p)->want);
 #endif
     used -= block(p)->size &= ~1u;
+    if ((uint32_t)(uintptr_t)((block_t *)p - 1) < low) low = (uint32_t)(uintptr_t)((block_t *)p - 1);
+}
+bool plat_shrink(void *p, uint32_t n) {
+    block_t *b = block(p);
+    uint32_t size = b->size & ~1u, need = ((n + 7) & ~7u) + sizeof *b;
+    if (n > b->want || size - need < 16) return false;
+    ((block_t *)(uintptr_t)((uint32_t)(uintptr_t)b + need))->size = size - need;
+    *b = (block_t){ need | 1, n };
+    used -= size - need;
+    if ((uint32_t)(uintptr_t)b + need < low) low = (uint32_t)(uintptr_t)b + need;
+    return true;
 }
 uint32_t plat_size(const void *p) {
     const uint32_t at = (uint32_t)(uintptr_t)p, size = at & 7 || at < HEAP_LO + 8 || at >= HEAP_HI ? 0 : ((const block_t *)p)[-1].size;
@@ -255,7 +270,7 @@ void sdcard_led_tag(const void *f, const char *path) { (void)f; (void)path; }   
 void sdcard_led_untag(const void *f) { (void)f; }
 void sdcard_led_set_active(const void *f) { (void)f; }
 static void card_fill(const char *program) {
-    static char list[2000], name[200], buf[4096];
+    static char list[64000], name[200], buf[4096];
     strncpy(name, program, sizeof name - 6);
     strcat(name, ".card");
     uint32_t a[3] = { (uint32_t)(uintptr_t)name, 1, strlen(name) }, f = semihost(1, a), r[3] = { f, (uint32_t)(uintptr_t)list, sizeof list - 1 }, n;

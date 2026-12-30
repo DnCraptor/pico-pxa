@@ -4,7 +4,7 @@ Windows CE programs for ARM (PXA255 and the like) on an RP2350, without emulatin
 the program's own code, ARM and Thumb of ARMv5TE, is translated to Thumb-2 as it runs, and the API it calls is
 native code. So far: threads, files, a registry, windows, dialogs, menus, the standard and the common controls
 (commctrl), command bars, a Pocket PC's shell (AYGSHELL), the icons and kinds of files, programs that start others,
-drawing, GAPI, sound, a program's own DLLs, and exceptions that a program catches (`__try`, C++); no network yet.
+drawing, GAPI, sound, a program's own DLLs, exceptions that a program catches (`__try`, C++), and files mapped into memory; no network yet.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, measurements, what is and is not
   tested, the plan (in Russian)
@@ -40,9 +40,9 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.30.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.30 to v1.31 for a small
-one, to v1.40 for a large one, to v2.00 for a radical one.
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.40.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v1.40 to v1.41 for a small
+one, to v1.50 for a large one, to v2.00 for a radical one.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows

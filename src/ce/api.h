@@ -15,6 +15,7 @@ uint32_t ce_ReadFile(uint32_t h, uint32_t to, uint32_t n, uint32_t got, uint32_t
 uint32_t ce_WriteFile(uint32_t h, uint32_t from, uint32_t n, uint32_t put, uint32_t overlapped);
 uint32_t ce_SetFilePointer(uint32_t h, uint32_t low, uint32_t high, uint32_t from);
 uint32_t ce_GetFileSize(uint32_t h, uint32_t high);
+uint32_t ce_FlushFileBuffers(uint32_t h);
 uint32_t ce_DeleteFileW(uint32_t name);
 uint32_t ce_MoveFileW(uint32_t from, uint32_t to);
 uint32_t ce_CloseHandle(uint32_t h);

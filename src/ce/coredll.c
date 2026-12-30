@@ -45,6 +45,8 @@ void ce_thread_kdata(ce_thread_data_t *data, u32 handle) {
     kdata.sys[1] = handle;                      /* SH_CURTHREAD */
 }
 
+enum { VAST = 2, PAGE = 4096 };
+static struct { uint8_t *at; u32 n, taken; } vast[VAST];        /* what was reserved: see VirtualAlloc() */
 static u32 told;                                /* how often the program was told of what is no block */
 u32 ce_process_run(u32 lo, u32 hi, u32 show) {
     const ce_module_t *exe = ce_module_of(0);
@@ -54,8 +56,10 @@ u32 ce_process_run(u32 lo, u32 hi, u32 show) {
     gwe_end();
     waves_end();
     ce_stdio_end();
+    ce_maps_end();
     ce_handles_close();
     ce_registry_end();
+    memset(vast, 0, sizeof vast);
     return code;
 }
 
@@ -68,6 +72,8 @@ u32 ce_GetCallerProcess(void) { return kdata.sys[2]; }
 /* MFC adds (this + 1) << 25, the process's slot, to its functions' addresses. There are no slots */
 u32 ce_GetProcessIndexFromID(u32 id) { (void)id; return ~0u; }
 void ce_SystemIdleTimerReset(void) { }
+u32 ce_SetPowerRequirement(u32 device, u32 state, u32 flags, u32 system, u32 system_flags) { (void)device; (void)state; (void)flags; (void)system; (void)system_flags; return 1; }  /* everything is on */
+u32 ce_ReleasePowerRequirement(u32 h) { (void)h; return 0; }
 u32 ce_GetCommandLineW(void) { return (u32)(uintptr_t)command_line; }
 
 u32 ce_TlsCall(u32 op, u32 slot) {             /* 0: allocate, 1: free */
@@ -125,18 +131,74 @@ void ce_delete(u32 p) { ce_free(p); }
 u32 ce_new_array(u32 n) { return ce_malloc(n); }
 void ce_delete_array(u32 p) { ce_free(p); }
 u32 ce__msize(u32 p) { return size_of(p); }
-/* Pages are the heap's blocks: what is reserved is there at once, and stays so until it is released */
+/* Pages are the heap's blocks: what is reserved is there at once, and stays so until it is released.
+ * But a program may reserve much more than there is, 32 MB, only to have its pages in one row, and
+ * take them from the start. It gets half of what is free, and gives half of the rest back when the heap is full. */
+static u32 reserve_vast(u32 n) {
+    u32 left, i = 0;
+    plat_memory(&left);
+    while (i < VAST && vast[i].at) i++;
+    if (n <= left || i == VAST) return 0;
+    for (n = left / 2 & ~0xffffu; n; n = n / 2 & ~0xffffu) {
+        uint8_t *p = plat_alloc(n, PAGE);
+        if (!p) continue;
+        ce_fill(p, 0, n);
+        vast[i].at = p; vast[i].n = n; vast[i].taken = 0;
+        return (u32)(uintptr_t)p;
+    }
+    return 0;
+}
+bool ce_memory_short(u32 n) {
+    for (u32 i = 0; i < VAST; i++) {
+        const u32 *p = (const u32 *)(const void *)vast[i].at, free = p ? vast[i].n - vast[i].taken : 0;
+        const u32 want = n + PAGE > free / 2 ? n + PAGE : free / 2, least = vast[i].taken + (want < free ? free - want : 0);
+        u32 to = vast[i].n;
+        if (!free) continue;
+        while (to > least && !p[to / 4 - 1]) to -= 4;           /* written to without a word: the program has it */
+        to = (to + PAGE - 1) & ~(PAGE - 1u);
+        if (to >= vast[i].n || !plat_shrink(vast[i].at, to)) continue;
+        vast[i].n = to;
+        return true;
+    }
+    return false;
+}
+/* Is this page, somewhere after such a block, one of another block? */
+static bool others(u32 page, u32 end) {
+    for (u32 p = page; p >= end; p -= PAGE) {
+        u32 n = plat_size((const void *)(uintptr_t)p);
+        if (n != ~0u) return page - p < n;
+    }
+    return false;
+}
 u32 ce_VirtualAlloc(u32 at, u32 n, u32 how, u32 access) {
-    enum { COMMIT = 0x1000, RESERVE = 0x2000, PAGE = 4096 };
+    enum { COMMIT = 0x1000, RESERVE = 0x2000 };
     (void)access;
-    if (at) return how & COMMIT ? at & ~(PAGE - 1u) : 0;
+    if (at) {
+        u32 p = (u32)(uintptr_t)G(void, at), end = (p + n + PAGE - 1) & ~(PAGE - 1u);
+        if (!(how & COMMIT)) return 0;
+        for (u32 i = 0; i < VAST; i++) {
+            u32 from = p - (u32)(uintptr_t)vast[i].at;
+            if (!vast[i].at || p < (u32)(uintptr_t)vast[i].at || from >= 1u << 25) continue;
+            if (from >= vast[i].n && others(p & ~(PAGE - 1u), (u32)(uintptr_t)vast[i].at + vast[i].n)) continue;
+            if (from >= vast[i].n || end - p > vast[i].n - from) { ce_last_error = 8; return 0; }
+            if (from + (end - p) > vast[i].taken) vast[i].taken = from + (end - p);
+        }
+        return at & ~(PAGE - 1u);
+    }
     n = (n + PAGE - 1) & ~(PAGE - 1u);
+    if (n && (how & (COMMIT | RESERVE)) == RESERVE && (at = reserve_vast(n)) != 0) return at;
     void *p = n && how & (COMMIT | RESERVE) ? plat_alloc(n, PAGE) : NULL;
     if (!p) { ce_last_error = 8; return 0; }    /* ERROR_NOT_ENOUGH_MEMORY */
     memset(p, 0, n);
     return (u32)(uintptr_t)p;
 }
-u32 ce_VirtualFree(u32 at, u32 n, u32 how) { (void)n; if (how & 0x8000) ce_free(at); return 1; }                /* MEM_RELEASE */
+u32 ce_VirtualFree(u32 at, u32 n, u32 how) {
+    (void)n;
+    if (!(how & 0x8000)) return 1;              /* MEM_RELEASE */
+    for (u32 i = 0; i < VAST; i++) if (at && vast[i].at == G(uint8_t, at)) vast[i].at = NULL;
+    ce_free(at);
+    return 1;
+}
 u32 ce_VirtualProtect(u32 at, u32 n, u32 access, u32 was) { (void)at; (void)n; (void)access; if (was) *G(u32, was) = 0x40; return 1; }  /* PAGE_EXECUTE_READWRITE */
 u32 ce_VirtualQuery(u32 at, u32 to, u32 n) {
     if (n < 28) return 0;
@@ -267,6 +329,7 @@ u32 ce_CharUpperW(u32 s) { if (!(s >> 16)) return wupper(s); for (WCHAR *p = G(W
 u32 ce_CharLowerBuffW(u32 s, u32 n) { for (u32 i = 0; i < n; i++) G(WCHAR, s)[i] = (WCHAR)wlower(G(WCHAR, s)[i]); return n; }
 u32 ce_CharUpperBuffW(u32 s, u32 n) { for (u32 i = 0; i < n; i++) G(WCHAR, s)[i] = (WCHAR)wupper(G(WCHAR, s)[i]); return n; }
 u32 ce__wcsupr(u32 s) { return ce_CharUpperW(s); }
+u32 ce__strupr(u32 s) { for (char *p = G(char, s); *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32; return s; }
 
 /* UTF-8 at s, n bytes: how many UTF-16 units it is; the first `cap` of them are stored. A byte that is
  * no UTF-8 is taken as Latin-1. */
@@ -788,6 +851,7 @@ uint64_t ce_wcstod(u32 s, u32 end) {
     return r;
 }
 u32 ce__isnan(f64_t a) { return a.d != a.d; }
+void ce__fpreset(void) { }
 u32 ce__finite(f64_t a) { return (a.w[1] >> 20 & 0x7ff) != 0x7ff; }
 u32 ce_sqrtf(f32_t a) { return of_f(sqrtf(a.f)); }
 int64_t ce__atoi64(u32 s) {

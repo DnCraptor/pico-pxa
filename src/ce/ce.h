@@ -138,8 +138,10 @@ bool ce_plain(uint32_t fn);                     /* xlat_plain_hook: coredll_tab.
 
 /* A handle for something of another part, which `close` gets with the last CloseHandle or when the
  * program ends. 0: no more handles. */
-enum { CE_FILE = 16, CE_FIND };
+enum { CE_FILE = 16, CE_FIND, CE_MAPPING };
 uint32_t ce_handle_new(uint32_t kind, void *data, void (*close)(void *data));
+/* Or that of the kind's with this name (guest address, 0: none), if there is one: *old, and `data` is not needed. */
+uint32_t ce_handle_named(uint32_t kind, uint32_t name, void *data, void (*close)(void *data), bool *old);
 void *ce_handle_data(uint32_t handle, uint32_t kind);           /* NULL and the error: it is none */
 void ce_handles_each(uint32_t kind, void (*fn)(void *data));    /* of the program that runs */
 void ce_handles_close(void);
@@ -161,6 +163,12 @@ bool ce_find_file(const WCHAR *name, WCHAR where[260], char at[CE_PATH_BYTES]); 
  * its open files are closed, and opened again at the same place. One that is gone gives errors. */
 void ce_files_away(void);
 void ce_files_back(void);
+/* For map.c. Another handle of the same file, 0 and the error: none, or its access is not enough. A read
+ * and a write anywhere, which leave the file's position alone; zeros up to a new size. */
+uint32_t ce_file_share(uint32_t handle, bool write, uint32_t *size, bool *for_mapping);
+bool ce_file_move(uint32_t handle, uint32_t from, void *p, uint32_t n, bool write);
+bool ce_file_grow(uint32_t handle, uint32_t size);
+void ce_maps_end(void);
 void ce_stdio_init(void);
 void ce_stdio_end(void);
 void ce_registry_init(void);
@@ -195,8 +203,10 @@ static inline void unlock(uint32_t p) { __asm__ volatile("msr primask, %0" :: "r
 
 /* ---- the platform: firmware or test harness ---- */
 
-void *plat_alloc(uint32_t bytes, uint32_t align);       /* PSRAM; NULL when it is full */
+void *plat_alloc(uint32_t bytes, uint32_t align);       /* PSRAM; NULL when it is full, and ce_memory_short() has no more */
+bool ce_memory_short(uint32_t bytes);                   /* there may be some now */
 void plat_free(void *p);
+bool plat_shrink(void *p, uint32_t bytes);              /* where it is */
 uint32_t plat_size(const void *p);                     /* ~0: not one of plat_alloc()'s, or freed */
 uint32_t plat_memory(uint32_t *left);                   /* how much plat_alloc() has in all, and still */
 bool plat_readable(uint32_t from, uint32_t bytes, bool write);  /* memory that is there; to write: not flash */

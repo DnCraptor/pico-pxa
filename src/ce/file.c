@@ -110,31 +110,83 @@ bool ce_file_at(const WCHAR *name, char path[CE_PATH_BYTES]) { FILINFO fi; retur
 
 /* ---- open files ---- */
 
-typedef struct {
+/* FatFs lets nobody else open a file that is being written. In CE it is up to those who open it: a file
+ * is open here once, and its handles have a position each. */
+typedef struct open {
+    struct open *next;
     FIL f;
-    uint64_t pos;
-    u32 access;
     DWORD *map;                                 /* FatFs's: where the file's clusters are */
+    uint8_t mode;                               /* FatFs's */
+    uint16_t readers, writers, no_readers, no_writers;          /* handles; the last two want no other such ones */
     char path[];
+} open_t;
+typedef struct {
+    open_t *o;
+    uint64_t pos;
+    u32 access, share;
+    bool for_mapping;                           /* CreateFileForMapping(): goes with the mapping */
 } file_t;
+static open_t *opens;
 
-static uint8_t mode_of(u32 access) { return (access & CE_WRITE_ACCESS ? FA_WRITE : FA_READ) | (access & CE_READ_ACCESS ? FA_READ : 0); }
+enum { SHARE_READ = 1, SHARE_WRITE = 2 };
 static file_t *file(u32 h) { return ce_handle_data(h, CE_FILE); }
+static uint8_t mode_of(u32 access) { return (access & CE_WRITE_ACCESS ? FA_WRITE : FA_READ) | (access & CE_READ_ACCESS ? FA_READ : 0); }
 
-static void file_away(void *p) {
-    file_t *f = p;
-    f_close(&f->f);
-    if (f->map) plat_free(f->map);
-    f->f.cltbl = f->map = NULL;
+static void open_away(open_t *o) {
+    f_close(&o->f);
+    if (o->map) plat_free(o->map);
+    o->f.cltbl = o->map = NULL;
 }
-static void file_close(void *p) { file_away(p); plat_free(p); }
+static void count(const file_t *f, int n) {
+    open_t *o = f->o;
+    *(f->access & CE_WRITE_ACCESS ? &o->writers : &o->readers) += n;
+    if (!(f->share & SHARE_READ)) o->no_readers += n;
+    if (!(f->share & SHARE_WRITE)) o->no_writers += n;
+}
+static void file_close(void *p) {
+    file_t *f = p;
+    open_t *o = f->o, **at = &opens;
+    count(f, -1);
+    if (o->readers + o->writers) f_sync(&o->f);
+    else {
+        while (*at != o) at = &(*at)->next;
+        *at = o->next;
+        open_away(o);
+        plat_free(o);
+    }
+    plat_free(f);
+}
+/* noinline: these are not to stay on the stack while FatFs works */
+static open_t *__attribute__((noinline)) opened(const char *path) {
+    WCHAR a[MAX_PATH + 32], b[MAX_PATH + 32];
+    open_t *o = opens;
+    if (o) ce_to_utf16(a, sizeof a / sizeof *a, path);
+    while (o && (ce_to_utf16(b, sizeof b / sizeof *b, o->path), ce_wide_compare(a, b, sizeof a / sizeof *a))) o = o->next;
+    return o;
+}
+/* One more for a file that is open. Those who only read never mind each other. */
+static FRESULT join(open_t *o, u32 access, u32 share, u32 how) {
+    bool write = access & CE_WRITE_ACCESS || how == 2 || how == 5;
+    if (how == 1) return FR_EXIST;
+    if (write ? o->no_writers || (o->readers && !(share & SHARE_READ)) : o->writers && o->no_readers) return FR_LOCKED;
+    if (o->writers && !(share & SHARE_WRITE)) return FR_LOCKED;
+    uint8_t mode = o->mode | mode_of(access) | (write ? FA_WRITE : 0);
+    FRESULT r = FR_OK;
+    if (mode != o->mode) {
+        open_away(o);
+        r = f_open(&o->f, o->path, mode | FA_OPEN_EXISTING);
+        if (r == FR_OK) o->mode = mode; else f_open(&o->f, o->path, o->mode | FA_OPEN_EXISTING);
+    }
+    if (r == FR_OK && (how == 2 || how == 5) && (r = f_lseek(&o->f, 0)) == FR_OK) r = f_truncate(&o->f);
+    return r;
+}
 
 u32 ce_CreateFileW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 flags, u32 template) {
     static const uint8_t modes[] = { 0, FA_CREATE_NEW, FA_CREATE_ALWAYS, FA_OPEN_EXISTING, FA_OPEN_ALWAYS, FA_OPEN_EXISTING };
     char path[CE_PATH_BYTES];
     FILINFO fi;
     const WCHAR *s = G(WCHAR, name);
-    (void)share; (void)security; (void)flags; (void)template;
+    (void)security; (void)flags; (void)template;
     u32 n = name ? ce_wide_length(s) : 0;
     if (!how || how > 5) { fail(ERROR_INVALID_PARAMETER); return INVALID; }
     if (n && s[n - 1] == ':') { fail(ERROR_DEV_NOT_EXIST); return INVALID; }    /* COM1:, WAV1: */
@@ -142,19 +194,29 @@ u32 ce_CreateFileW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 f
     if (!before && ce_last_error != ERROR_FILE_NOT_FOUND) return INVALID;
     if (before && (fi.fattrib & AM_DIR)) { fail(ERROR_ACCESS_DENIED); return INVALID; }
 
-    file_t *f = plat_alloc(sizeof *f + strlen(path) + 1, 8);
-    if (!f) { fail(ERROR_NOT_ENOUGH_MEMORY); return INVALID; }
-    memset(f, 0, sizeof *f);
-    strcpy(f->path, path);
-    f->access = access;
-    FRESULT r = f_open(&f->f, path, modes[how] | mode_of(access));
-    if (r == FR_OK && how == 5 && f_truncate(&f->f) != FR_OK) { f_close(&f->f); r = FR_DENIED; }
+    open_t *o = opened(path), *made = o ? NULL : plat_alloc(sizeof *o + strlen(path) + 1, 8);
+    file_t *f = o || made ? plat_alloc(sizeof *f, 8) : NULL;
+    if (!f) { if (made) plat_free(made); fail(ERROR_NOT_ENOUGH_MEMORY); return INVALID; }
+    FRESULT r;
+    if (o) r = join(o, access, share, how);
+    else {
+        o = made;
+        memset(o, 0, sizeof *o);
+        strcpy(o->path, path);
+        o->mode = mode_of(access);
+        r = f_open(&o->f, path, modes[how] | o->mode);
+        if (r == FR_OK && how == 5 && f_truncate(&o->f) != FR_OK) { f_close(&o->f); r = FR_DENIED; }
+    }
     if (r != FR_OK) {
+        if (made) plat_free(made);
         plat_free(f);
         done(r);
         if (r == FR_EXIST) ce_last_error = ERROR_FILE_EXISTS;
         return INVALID;
     }
+    if (made) { o->next = opens; opens = o; }
+    *f = (file_t){ .o = o, .access = access, .share = share };
+    count(f, 1);
     u32 h = ce_handle_new(CE_FILE, f, file_close);
     if (!h) { file_close(f); return INVALID; }
     ce_last_error = before && (how == 2 || how == 4) ? ERROR_ALREADY_EXISTS : 0;
@@ -163,33 +225,34 @@ u32 ce_CreateFileW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 f
 
 /* FatFs goes back in a file by following its chain of clusters from the start: a program that reads
  * here and there in a large one needs the map, made once. Nobody writes to the file meanwhile. */
-static void make_map(file_t *f) {
+static void make_map(open_t *o) {
     DWORD size = 64;
     for (int i = 0; i < 2; i++) {
-        f->map = plat_alloc(size * sizeof(DWORD), 8);
-        if (!f->map) return;
-        f->map[0] = size;
-        f->f.cltbl = f->map;
-        if (f_lseek(&f->f, CREATE_LINKMAP) == FR_OK) return;
-        size = f->map[0];
-        f->f.cltbl = NULL;
-        plat_free(f->map);
-        f->map = NULL;
+        o->map = plat_alloc(size * sizeof(DWORD), 8);
+        if (!o->map) return;
+        o->map[0] = size;
+        o->f.cltbl = o->map;
+        if (f_lseek(&o->f, CREATE_LINKMAP) == FR_OK) return;
+        size = o->map[0];
+        o->f.cltbl = NULL;
+        plat_free(o->map);
+        o->map = NULL;
     }
 }
 static FRESULT go(file_t *f) {
-    if (f_tell(&f->f) == f->pos) return FR_OK;
-    if (!f->map && f->pos < f_tell(&f->f) && f_size(&f->f) >= CE_MAP_FROM && !(f->access & CE_WRITE_ACCESS)) make_map(f);
-    return f_lseek(&f->f, f->pos);
+    open_t *o = f->o;
+    if (f_tell(&o->f) == f->pos) return FR_OK;
+    if (!o->map && f->pos < f_tell(&o->f) && f_size(&o->f) >= CE_MAP_FROM && !(o->mode & FA_WRITE)) make_map(o);
+    return f_lseek(&o->f, f->pos);
 }
 /* The file is shorter than where the program wants to go on: zeros */
 static FRESULT lengthen(file_t *f) {
     static const uint8_t zeros[512];
-    FRESULT r = f_lseek(&f->f, f_size(&f->f));
-    while (r == FR_OK && f_tell(&f->f) < f->pos) {
-        uint64_t left = f->pos - f_tell(&f->f);
+    FRESULT r = f_lseek(&f->o->f, f_size(&f->o->f));
+    while (r == FR_OK && f_tell(&f->o->f) < f->pos) {
+        uint64_t left = f->pos - f_tell(&f->o->f);
         UINT n = left < sizeof zeros ? (UINT)left : sizeof zeros, k = 0;
-        r = f_write(&f->f, zeros, n, &k);
+        r = f_write(&f->o->f, zeros, n, &k);
         if (r == FR_OK && k < n) { fail(ERROR_DISK_FULL); return FR_INT_ERR; }
     }
     return r;
@@ -204,10 +267,10 @@ u32 ce_ReadFile(u32 h, u32 to, u32 n, u32 got, u32 overlapped) {
     if (got) *G(u32, got) = 0;
     if (!f) return 0;
     if (!(f->access & CE_READ_ACCESS)) return fail(ERROR_ACCESS_DENIED);
-    if (!n || f->pos >= f_size(&f->f)) return 1;                /* the end is not an error */
-    if (!memory(to, f_size(&f->f) - f->pos < n ? (u32)(f_size(&f->f) - f->pos) : n, true)) return 0;
+    if (!n || f->pos >= f_size(&f->o->f)) return 1;                /* the end is not an error */
+    if (!memory(to, f_size(&f->o->f) - f->pos < n ? (u32)(f_size(&f->o->f) - f->pos) : n, true)) return 0;
     FRESULT r = go(f);
-    if (r == FR_OK) r = f_read(&f->f, G(void, to), n, &k);
+    if (r == FR_OK) r = f_read(&f->o->f, G(void, to), n, &k);
     f->pos += k;
     if (got) *G(u32, got) = k;
     return done(r);
@@ -221,8 +284,8 @@ u32 ce_WriteFile(u32 h, u32 from, u32 n, u32 put, u32 overlapped) {
     if (!(f->access & CE_WRITE_ACCESS)) return fail(ERROR_ACCESS_DENIED);
     if (!n) return 1;
     if (!memory(from, n, false)) return 0;
-    FRESULT r = f->pos > f_size(&f->f) ? lengthen(f) : go(f);
-    if (r == FR_OK) r = f_write(&f->f, G(const void, from), n, &k);
+    FRESULT r = f->pos > f_size(&f->o->f) ? lengthen(f) : go(f);
+    if (r == FR_OK) r = f_write(&f->o->f, G(const void, from), n, &k);
     f->pos += k;
     if (put) *G(u32, put) = k;
     return r == FR_OK && k < n ? fail(ERROR_DISK_FULL) : done(r);
@@ -232,7 +295,7 @@ u32 ce_SetFilePointer(u32 h, u32 low, u32 high, u32 from) {
     if (!f) return INVALID;
     int64_t to = high ? (int64_t)((uint64_t)*G(u32, high) << 32 | low) : (int32_t)low;
     if (from > 2) { fail(ERROR_INVALID_PARAMETER); return INVALID; }
-    if (from) to += (int64_t)(from == 1 ? f->pos : f_size(&f->f));
+    if (from) to += (int64_t)(from == 1 ? f->pos : f_size(&f->o->f));
     if (to < 0) { fail(ERROR_NEGATIVE_SEEK); return INVALID; }
     f->pos = (uint64_t)to;
     if (high) *G(u32, high) = (u32)(f->pos >> 32);
@@ -243,18 +306,62 @@ u32 ce_SetEndOfFile(u32 h) {
     file_t *f = file(h);
     if (!f) return 0;
     if (!(f->access & CE_WRITE_ACCESS)) return fail(ERROR_ACCESS_DENIED);
-    if (f->pos > f_size(&f->f)) return done(lengthen(f));
+    if (f->pos > f_size(&f->o->f)) return done(lengthen(f));
     FRESULT r = go(f);
-    return done(r == FR_OK ? f_truncate(&f->f) : r);
+    return done(r == FR_OK ? f_truncate(&f->o->f) : r);
 }
 u32 ce_GetFileSize(u32 h, u32 high) {
     file_t *f = file(h);
     if (!f) return INVALID;
-    if (high) *G(u32, high) = (u32)(f_size(&f->f) >> 32);
+    if (high) *G(u32, high) = (u32)(f_size(&f->o->f) >> 32);
     ce_last_error = 0;
-    return (u32)f_size(&f->f);
+    return (u32)f_size(&f->o->f);
 }
-u32 ce_FlushFileBuffers(u32 h) { file_t *f = file(h); return f ? done(f_sync(&f->f)) : 0; }
+u32 ce_FlushFileBuffers(u32 h) { file_t *f = file(h); return f ? done(f_sync(&f->o->f)) : 0; }
+
+/* ---- for map.c ---- */
+
+u32 ce_CreateFileForMappingW(u32 name, u32 access, u32 share, u32 security, u32 how, u32 flags, u32 template) {
+    u32 h = ce_CreateFileW(name, access, share, security, how, flags, template), error = ce_last_error;
+    if (h != (u32)INVALID) file(h)->for_mapping = true;
+    ce_last_error = error;
+    return h;
+}
+u32 ce_file_share(u32 h, bool write, u32 *size, bool *for_mapping) {
+    file_t *f = file(h);
+    if (!f) return 0;
+    *for_mapping = f->for_mapping;
+    *size = (u32)f_size(&f->o->f);
+    if (!(f->access & CE_READ_ACCESS) || (write && !(f->access & CE_WRITE_ACCESS))) return fail(ERROR_ACCESS_DENIED);
+    file_t *again = plat_alloc(sizeof *again, 8);
+    if (!again) return fail(ERROR_NOT_ENOUGH_MEMORY);
+    *again = (file_t){ .o = f->o, .access = write ? f->access : (u32)CE_READ_ACCESS, .share = SHARE_READ | SHARE_WRITE };
+    count(again, 1);
+    u32 new = ce_handle_new(CE_FILE, again, file_close);
+    if (!new) file_close(again);
+    return new;
+}
+bool ce_file_move(u32 h, u32 from, void *p, u32 n, bool write) {
+    file_t *f = file(h);
+    UINT k = 0;
+    if (!f) return false;
+    uint64_t pos = f->pos;
+    f->pos = from;
+    FRESULT r = from <= f_size(&f->o->f) ? go(f) : write ? lengthen(f) : FR_OK;
+    if (r == FR_OK && (write || from <= f_size(&f->o->f))) r = write ? f_write(&f->o->f, p, n, &k) : f_read(&f->o->f, p, n, &k);
+    f->pos = pos;
+    if (r == FR_OK && k < n && !write) memset((char *)p + k, 0, n - k);         /* it has become shorter */
+    return r == FR_OK && k < n && write ? fail(ERROR_DISK_FULL) : done(r);
+}
+bool ce_file_grow(u32 h, u32 size) {
+    file_t *f = file(h);
+    if (!f) return false;
+    uint64_t pos = f->pos;
+    f->pos = size;
+    FRESULT r = lengthen(f);
+    f->pos = pos;
+    return r == FR_INT_ERR && ce_last_error == ERROR_DISK_FULL ? false : done(r);
+}
 
 /* A file has one time on the card, that of its last change. */
 static void times(u32 to, const FILINFO *fi, u32 n) {
@@ -264,7 +371,7 @@ static void times(u32 to, const FILINFO *fi, u32 n) {
 u32 ce_GetFileTime(u32 h, u32 made, u32 used, u32 written) {
     file_t *f = file(h);
     FILINFO fi;
-    if (!f || !done(f_stat(f->path, &fi))) return 0;
+    if (!f || !done(f_stat(f->o->path, &fi))) return 0;
     if (made) times(made, &fi, 1);
     if (used) times(used, &fi, 1);
     if (written) times(written, &fi, 1);
@@ -280,7 +387,7 @@ u32 ce_SetFileTime(u32 h, u32 made, u32 used, u32 written) {
     u32 t = ce_to_fat((uint64_t)G(u32, written)[1] << 32 | G(u32, written)[0]);
     fi.fdate = (WORD)(t >> 16);
     fi.ftime = (WORD)t;
-    return done(f_sync(&f->f)) && done(f_utime(f->path, &fi));  /* f_sync() writes the time of now */
+    return done(f_sync(&f->o->f)) && done(f_utime(f->o->path, &fi));  /* f_sync() writes the time of now */
 }
 enum { KEPT = AM_RDO | AM_HID | AM_SYS | AM_ARC };
 u32 ce_SetFileAttributesW(u32 name, u32 a) {
@@ -293,12 +400,12 @@ u32 ce_GetFileInformationByHandle(u32 h, u32 to) {
     file_t *f = file(h);
     FILINFO fi;
     u32 *p = G(u32, to);
-    if (!f || !done(f_stat(f->path, &fi))) return 0;
+    if (!f || !done(f_stat(f->o->path, &fi))) return 0;
     memset(p, 0, 14 * sizeof *p);
     p[0] = attributes(&fi);
     times((u32)(uintptr_t)(p + 1), &fi, 3);
-    p[8] = (u32)(f_size(&f->f) >> 32);
-    p[9] = (u32)f_size(&f->f);
+    p[8] = (u32)(f_size(&f->o->f) >> 32);
+    p[9] = (u32)f_size(&f->o->f);
     p[10] = 1;                                  /* links */
     return 1;
 }
@@ -523,12 +630,17 @@ u32 ce_FindClose(u32 h) { return ce_handle_data(h, CE_FIND) ? ce_CloseHandle(h) 
 
 /* ---- without the card for a while ---- */
 
-static void file_back(void *p) { file_t *f = p; f_open(&f->f, f->path, mode_of(f->access) | FA_OPEN_EXISTING); }
 static void find_away(void *p) { f_closedir(&((find_t *)p)->d); }
 static void find_back(void *p) {
     find_t *f = p;
     FILINFO fi;
     if (f_opendir(&f->d, f->path) == FR_OK) for (u32 i = 0; i < f->seen; i++) f_readdir(&f->d, &fi);
 }
-void ce_files_away(void) { ce_handles_each(CE_FILE, file_away); ce_handles_each(CE_FIND, find_away); }
-void ce_files_back(void) { ce_handles_each(CE_FILE, file_back); ce_handles_each(CE_FIND, find_back); }
+void ce_files_away(void) {
+    for (open_t *o = opens; o; o = o->next) open_away(o);
+    ce_handles_each(CE_FIND, find_away);
+}
+void ce_files_back(void) {
+    for (open_t *o = opens; o; o = o->next) f_open(&o->f, o->path, o->mode | FA_OPEN_EXISTING);
+    ce_handles_each(CE_FIND, find_back);
+}

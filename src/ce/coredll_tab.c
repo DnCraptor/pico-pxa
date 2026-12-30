@@ -46,7 +46,7 @@ void shell_wanted(void);                        /* common.h; the types of the fu
 void shell_end(void);
 
 /* Implemented, but the ordinal is not known: found by name only */
-#define NAMES(X) X(GetMessageTime) X(TransparentImage)
+#define NAMES(X) X(GetMessageTime) X(TransparentImage) X(SetPowerRequirement) X(ReleasePowerRequirement) X(_fpreset) X(_strupr)
 #define X(name) extern void ce_##name(void) __attribute__((weak));
 NAMES(X)
 #undef X

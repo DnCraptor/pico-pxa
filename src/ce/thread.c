@@ -472,9 +472,10 @@ u32 ce_InterlockedTestExchange(u32 p, u32 is, u32 v) { return ce_InterlockedComp
 
 /* ---- threads ---- */
 
+/* There is no memory on demand, and a linker's default may be 1 MB. Who wants 2, for the first thread, means it. */
+enum { STACK_LEAST = 0x10000, STACK_MOST = 0x40000 };
 u32 ce_stack_size(u32 asked) {
-    enum { LEAST = 0x10000, MOST = 0x40000 };   /* there is no memory on demand; a linker's default may be 1 MB */
-    return asked < LEAST ? LEAST : asked > MOST ? MOST : (asked + 7) & ~7u;
+    return asked < STACK_LEAST ? STACK_LEAST : asked >= 8 * STACK_MOST ? 2 * STACK_MOST : asked > STACK_MOST ? STACK_MOST : (asked + 7) & ~7u;
 }
 static void bury(void) {                        /* not by itself: it stands on its stack */
     for (ce_thread_t *t; (t = dead);) { dead = t->section; plat_free(t->stack); plat_free(t); }
@@ -498,6 +499,7 @@ u32 ce_CreateThread(u32 security, u32 size, u32 fn, u32 arg, u32 flags, u32 id) 
     (void)security;
     bury();
     size = ce_stack_size(flags & STACK_SIZE_IS_A_RESERVATION && size ? size : ce_exe_stack);
+    if (size > STACK_MOST) size = STACK_MOST;
     ce_thread_t *t = plat_alloc(sizeof *t, 8);
     void *stack = t ? plat_alloc(size, 8) : NULL;
     if (stack) {
@@ -647,6 +649,12 @@ u32 ce_handle_new(u32 kind, void *data, void (*close)(void *)) {
     if (!o) return 0;
     o->data = data;
     o->close = close;
+    return handle_of(o);
+}
+u32 ce_handle_named(u32 kind, u32 name, void *data, void (*close)(void *), bool *old) {
+    object_t *o = named(kind, name, old);
+    if (!o) return 0;
+    if (!*old) { o->data = data; o->close = close; }
     return handle_of(o);
 }
 void *ce_handle_data(u32 h, u32 kind) { object_t *o = object(h, kind); return o ? o->data : NULL; }

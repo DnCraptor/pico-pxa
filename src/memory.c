@@ -38,6 +38,7 @@ typedef void *mspace;
 extern mspace create_mspace_with_base(void *base, size_t capacity, int locked);
 extern void *mspace_malloc(mspace m, size_t bytes);
 extern void *mspace_memalign(mspace m, size_t alignment, size_t bytes);
+extern void *mspace_realloc_in_place(mspace m, void *p, size_t bytes);
 extern void mspace_free(mspace m, void *p);
 extern size_t mspace_usable_size(const void *p);
 
@@ -71,7 +72,9 @@ void memory_reset(void) {
 void *plat_alloc(uint32_t n, uint32_t align) {
     if (!heap) heap = create_mspace_with_base(pool + image, sizeof pool - image, 0);
     if (align < sizeof(head_t)) align = sizeof(head_t);
-    uint8_t *raw = n > sizeof pool ? NULL : align == sizeof(head_t) ? mspace_malloc(heap, n + align) : mspace_memalign(heap, align, n + align);
+    uint8_t *raw;
+    do raw = n > sizeof pool ? NULL : align == sizeof(head_t) ? mspace_malloc(heap, n + align) : mspace_memalign(heap, align, n + align);
+    while (!raw && n <= sizeof pool && ce_memory_short(n + align));
     if (!raw) {
         if (refused++ < 3) printf("no memory for %lu bytes: %lu of %lu KB are in use\n", (unsigned long)n, (unsigned long)(used >> 10),
                                   (unsigned long)((sizeof pool - image) >> 10));
@@ -87,6 +90,14 @@ void plat_free(void *p) {
     ((head_t *)p - 1)->raw = NULL;              /* a second time it is no block */
     used -= mspace_usable_size(raw) + 4;
     mspace_free(heap, raw);
+}
+bool plat_shrink(void *p, uint32_t n) {
+    head_t *h = (head_t *)p - 1;
+    const uint32_t had = mspace_usable_size(h->raw);
+    if (n > h->bytes || !mspace_realloc_in_place(heap, h->raw, (uint32_t)((uint8_t *)p - (uint8_t *)h->raw) + n)) return false;
+    used -= had - mspace_usable_size(h->raw);
+    h->bytes = n;
+    return true;
 }
 uint32_t plat_size(const void *p) {             /* any address: what a program frees need not be a block */
     const uint32_t at = (uintptr_t)p, lo = (uintptr_t)pool + image;

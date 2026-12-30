@@ -30,6 +30,7 @@ AV=-1073741819; ILLEGAL=-1073741795; CXX=-529697949      # an access violation, 
     echo "fault 0 0"; echo "fault $AV 1 address_70001234"; echo "fault $AV 2 address_00000000"; echo "fault $AV 3 stack_is_full"
     echo "fault $AV 4 went_to_00000000"; echo "fault $AV 5 went_to_7ffffff0"; echo "fault $ILLEGAL 6 undefined_instruction"
     echo "fault $AV 7 address_70000000"; echo "fault $AV 8 address_70001234"
+    echo "map 0"; echo "map $AV fault address_70000000"
     echo "seh 0"; echo "seh 4660 raise exception_1234,_seh.exe"; echo "seh $CXX throw .?AVthing@@,_seh.exe"; echo "seh 3 terminate own_end"; echo "seh $AV filter address_70000000"
 } > "$OUT/list"
 
