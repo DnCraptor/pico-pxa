@@ -8,6 +8,7 @@ Versions of the firmware, the newest first. There were no releases before v2.00:
   Each has its own pins for the picture, the sound, PS/2, the pad and the ESP-01S.
 - HDMI from a PIO block for the Murmulator 1.x and the PiZero, with fewer colours in lines that have very many of them.
 - Murmulator 1.x: a PS/2 mouse works again; the NES pad, which has the same pins, is left alone if a mouse answers at the start.
+- The built firmware is under the GPL 3.0, because of a part of murr; pico-pxa's own source files stay under the MIT License.
 - `tools/build_all.sh` and `tools\build_all.bat` build the images of all boards.
 
 ## v1.91 (2026-12-30)

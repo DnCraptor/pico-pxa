@@ -159,6 +159,9 @@ While a computer is at the port, the same console is there too (CDC), where a co
 
 ### Licence
 
+The built firmware (`.uf2`) as a whole is under the [GNU General Public License 3.0](LICENSES/GPL-3.0.txt), as murr's decoder of USB gamepads `hid_pad_layout.c`, after
+pico-speccy, is under it. Its source is this repository at the release's tag, with its submodule. The source files of pico-pxa itself are under the MIT License:
+
 [MIT License](LICENSE) for what is in this repository. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`, and with
 `commctrl_ord.h` and `aygshell_ord.h` numbers from RetDec, see `LICENSES/retdec.txt`; the font 8x16, the
 regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`; the small font (`src/ce/font_small.c`)
