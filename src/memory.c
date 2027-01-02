@@ -139,6 +139,14 @@ static uint32_t free_end(uint32_t first) {
     return end & ~(CE_ROM_BLOCK - 1u);
 }
 
+/* HDMI by the PIO: to encode a line of the picture it looks into a table in the flash. It has none of these lines while
+ * the picture's place on the screen is empty, and the monitor goes on. */
+static bool lut(void) { return !strcmp(frank_video_backend(), "lut"); }
+static void picture(bool on) {
+    frank_video_set_window(&(frank_window_t){ .w = 640, .h = on ? 480 : 0, .yscale = 1 });
+    sleep_ms(40);                               /* it is so from the next frame on */
+}
+
 static uint32_t rom_bytes;
 static bool rom_written;
 
@@ -151,9 +159,9 @@ uint32_t memory_rom(uint32_t *fixed, uint32_t size) {
     if (*fixed > seen) *fixed = seen;           /* the firmware's own windows stay as they are */
     *fixed &= ~(CE_ROM_BLOCK - 1u);
     /* While the flash is being written core 1 goes on with the picture. HDMI's and VGA's are all in
-     * SRAM, code and tables (VGA's one in flash is for dimmed lines, of which there are none here);
-     * the other kinds of murr's are not looked at. */
-    bool core1_can = !strcmp(frank_video_backend(), "hstx") || !strcmp(frank_video_backend(), "vga");
+     * SRAM, code and tables (VGA's one in flash is for dimmed lines, of which there are none here), and so is
+     * the PIO's HDMI without the picture: memory_rom_write(). The other kinds of murr's are not looked at. */
+    bool core1_can = !strcmp(frank_video_backend(), "hstx") || !strcmp(frank_video_backend(), "vga") || lut();
     if (!*fixed || size - *fixed > sizeof pool / 2 || !core1_can || (uintptr_t)pool != PSRAM) return 0;
     image = (size - *fixed + 15) & ~15u;
     rom_bytes = *fixed;
@@ -179,7 +187,8 @@ static void __no_inline_not_in_flash_func(erase)(uint32_t offset) {
 }
 bool memory_rom_write(uint32_t at, const void *block) {
     if (!rom_written) {
-        printf("the program's code goes into the flash, this once; about 20 s, do not turn the board off\n");
+        printf("the program's code goes into the flash, this once; about 20 s%s, do not turn the board off\n", lut() ? " without a picture" : "");
+        if (lut()) { sleep_ms(1500); picture(false); }          /* (so long to read it) */
         frank_watchdog_start(8000);             /* a chip may take 2 s for a block */
     }
     rom_written = true;
@@ -197,5 +206,6 @@ void memory_rom_end(void) {
     if (!rom_written) return;
     rom_written = false;
     printf("\n");
+    if (lut()) picture(true);
     frank_watchdog_start(2000);
 }

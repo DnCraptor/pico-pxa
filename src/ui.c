@@ -69,10 +69,11 @@ static const uint8_t shared_pins[] = {
 #ifdef FRANK_NESPAD_CLK
     FRANK_NESPAD_CLK, FRANK_NESPAD_LATCH, FRANK_NESPAD_DATA,
 #endif
+    0xff                                        /* none: some boards have neither */
 };
 static bool nespad_free(void) {
 #ifdef FRANK_NESPAD_CLK
-    return !network_takes(FRANK_NESPAD_CLK) && !network_takes(FRANK_NESPAD_LATCH) && !network_takes(FRANK_NESPAD_DATA);
+    return !input_no_nespad && !network_takes(FRANK_NESPAD_CLK) && !network_takes(FRANK_NESPAD_LATCH) && !network_takes(FRANK_NESPAD_DATA);
 #else
     return true;
 #endif

@@ -33,11 +33,21 @@ void net_time(uint32_t utc) {
 /* ---- the kinds ---- */
 
 typedef struct { const char *name, *label; uint8_t tx; } kind_t;
-static const kind_t kinds[] = {
+static const kind_t kinds[] = {     /* NETWORK_... */
     { "none", "None", 0 }, { "usb", "ZiModem at USB", 0 },
 #define PINS(tx, rx) { "gpio" #tx, "ESP-01S, GPIO " #tx "-" #rx, tx }
-#if FRANK_BOARD_IS_M2                           /* those that are free, or belong to what can be left out */
+#if FRANK_TARGET_M2                             /* those that are free, or belong to what can be left out */
     PINS(38, 39), PINS(20, 21), PINS(0, 1), PINS(22, 23), PINS(26, 27),
+#elif FRANK_TARGET_M1                           /* the pad's, the PS/2 mouse's, free (unless the board has an SPI PSRAM of its own) */
+    PINS(16, 17), PINS(14, 15), PINS(20, 21),
+#elif FRANK_TARGET_OP                           /* free, the pad's, the PS/2 mouse's */
+    PINS(10, 11), PINS(20, 21), PINS(2, 3),
+#elif FRANK_TARGET_OL                           /* the UART's, free */
+    PINS(0, 1), PINS(4, 5), PINS(36, 37),
+#elif FRANK_TARGET_Z0                           /* TXD and RXD of the Raspberry Pi's header, free, the PS/2 mouse's */
+    PINS(14, 15), PINS(22, 23), PINS(0, 1),
+#elif FRANK_TARGET_C2                           /* the UART's, free */
+    PINS(0, 1), PINS(2, 3),
 #elif FRANK_GPIO_ESP_TX == 38
     PINS(38, 39),
 #elif FRANK_GPIO_ESP_TX == 36
@@ -45,17 +55,19 @@ static const kind_t kinds[] = {
 #elif FRANK_GPIO_ESP_TX == 20
     PINS(20, 21),
 #endif
+    { NULL, NULL, 0 }                           /* so that it has NETWORK_PINS + 1 on any board */
 };
-const uint32_t network_kinds = count_of(kinds);
+const uint32_t network_kinds = count_of(kinds) - 1;
 static uint32_t kind;
 
 const char *network_name(uint32_t k) { return kinds[k].name; }
 const char *network_label(uint32_t k) { return kinds[k].label; }
+#define UART_OF(pin) (((pin) + 4) / 8 % 2)
 bool network_can(uint32_t k) {
     if (k == NETWORK_USB) return FRANK_USB_HOST;
     if (k < NETWORK_PINS) return true;
 #if LIB_PICO_STDIO_UART
-    if (kinds[k].tx == PICO_DEFAULT_UART_TX_PIN) return false;
+    if (UART_OF(kinds[k].tx) == PICO_DEFAULT_UART) return false;        /* the console's, at whichever pins */
 #endif
     return kinds[k].tx < 30 || !(*(io_ro_32 *)(SYSINFO_BASE + SYSINFO_PACKAGE_SEL_OFFSET) & 1);         /* 1: an RP2350A */
 }

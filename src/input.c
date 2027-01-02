@@ -215,6 +215,8 @@ void input_mouse(void) {
     pad();
 }
 
+bool input_no_nespad;
+
 /* ---- murr's PS/2 driver: see ps2_mouse.h ---- */
 
 #if defined(FRANK_HAS_PS2) && !FRANK_NO_PS2
@@ -224,10 +226,18 @@ bool murr_ps2_init(PIO pio, uint keyboard, uint mouse);
 bool murr_ps2_mouse_init_device(void);
 
 bool ps2_init(PIO pio, uint keyboard, uint mouse) { return murr_ps2_init(pio, keyboard, network_takes(mouse) ? keyboard : mouse); }     /* the same pin: no mouse */
+#define IS_MOUSE(pin) ((pin) - FRANK_PS2_MOUSE_CLK < 2u)
+#define MOUSE_IS_AT(a, b, c) (IS_MOUSE(a) || IS_MOUSE(b) || IS_MOUSE(c))
 bool ps2_mouse_init_device(void) {
     if (network_takes(FRANK_PS2_MOUSE_CLK)) return false;
     bool there = murr_ps2_mouse_init_device();
     printf("PS/2 mouse: %s\n", there ? "yes" : "no");
+#ifdef FRANK_NESPAD_CLK
+    if (there && MOUSE_IS_AT(FRANK_NESPAD_CLK, FRANK_NESPAD_LATCH, FRANK_NESPAD_DATA)) {        /* M1: one or the other; murr starts the pad next */
+        input_no_nespad = true;
+        frank_input_set_nespad(false);
+    }
+#endif
     return there;
 }
 #endif

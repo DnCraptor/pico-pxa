@@ -33,6 +33,13 @@ models of the network's modules (`tests/net`). The PS/2 mouse needs the usual bu
 tests/board.sh path/to/rp2350-run path/to/image-UART.uf2 path/to/image.uf2
 ```
 
+What differs from board to board, the picture, PS/2, the pad, the sound and the module's pins, on each of them emulated, with the images of
+`tools/build_all.sh --uart` (the key `BOARD` of rp2350-run):
+
+```bash
+tests/boards.sh path/to/rp2350-run bin/Release
+```
+
 Firmware, on [murr](https://github.com/DnCraptor/murr), the submodule `frank-sdk`:
 
 ```bash
@@ -43,9 +50,34 @@ git submodule update --init
 cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 ```
 
-The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v1.91.uf2`: board, CPU clock, core voltage,
-PSRAM clock, version. The version in `version.txt` rises with every change: v1.91 to v1.92 for a small
-one, to v2.00 for a large one or a radical one.
+All the boards at once, into `bin/Release`; on Windows `tools\build_all.bat` does it with the tools of the Pico extension of VS Code:
+
+```bash
+tools/build_all.sh
+```
+
+The image is `bin/Release/m2p2p-PXA-504MHz-1.65V-P168-v2.00.uf2`: board, CPU clock, core voltage,
+PSRAM clock, version. The version in `version.txt` rises with every change: v2.00 to v2.01 for a small
+one, to v2.10 for a large one, to v3.00 for a radical one.
+
+### Boards
+
+An RP2350 and PSRAM (8 MB) are needed on all of them. Only the Murmulator 2.0 has been tried as hardware; the others run in the emulator, with the pins
+that murr and murm386 have for them.
+
+| `FRANK_BOARD` | Image | Board | Picture | Sound | Keyboard, mouse, pad | Pins for an ESP-01S (to its RX, TX) |
+|---|---|---|---|---|---|---|
+| `M1` | `m1p2p` | Murmulator 1.x | HDMI, VGA | I2S, PWM | PS/2, NES, USB | 16-17, 14-15, 20-21 |
+| `M2` | `m2p2p` | Murmulator 2.0 | HDMI, VGA | I2S, PWM | PS/2, NES, USB | 38-39, 20-21, 0-1, 22-23, 26-27 |
+| `PC` | `PCp2p` | Olimex RP2040-PICO-PC with a Pico 2 | HDMI, VGA | PWM | PS/2, NES, USB | 10-11, 20-21, 2-3 |
+| `OL` | `olp2p` | Olimex RP2350pc | HDMI | ES8311 | USB, four ports | 0-1, 4-5, 36-37 |
+| `Z0` | `z0p2p` | Waveshare RP2350-PiZero | HDMI, VGA | I2S, PWM | PS/2, NES, USB | 14-15, 22-23, 0-1 |
+| `C2` | `c2p2p` | FRANK Core 2 | HDMI | I2S | USB | 0-1, 2-3 |
+
+The pins for VGA and PS/2 are on the headers where the board has no sockets. Which of the two outputs is connected is found at the start, but
+not on `Z0`: VGA is to be chosen there, in Win+F11 or by `video = vga` in `\PXA\config.ini`. On `M1` and `Z0` a PIO block makes the HDMI signal, as HSTX does not reach the pins. That takes
+40 KB more of the SRAM, and a picture with very many colours in a line, such as a photo, is shown with fewer of them. While a large program's code is written to
+the flash there the screen is empty. On `M1` a PS/2 mouse and the NES pad have the same pins, 14 and 15: if a mouse answers at the start, the pad is left alone. On a PiZero the pad is on 4 (CLK), 5 (LATCH) and 7 (DATA), as in murr; murm386 has LATCH on 7 and DATA on 6.
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -93,8 +125,8 @@ The network comes from a module with Wi-Fi; which one, says **Network** in Win+F
 
 - **ZiModem at USB**: an ESP32 or ESP8266 with the [ZiModem](https://github.com/bozimmerman/Zimodem) firmware behind a USB serial adapter
   (CH340, CP210x, FTDI, or CDC) in the board's USB port, as in murm386. The keyboard is then a PS/2 one (both at a USB hub is not tried yet);
-- **ESP-01S, GPIO 38-39** and the like: an ESP-01S or another ESP8266 or ESP32 with Espressif's AT firmware, wired to the board as in murr: the first pin to the module's
-  RX, the second to its TX, 3.3 V, ground, EN and RST to 3.3 V. 38-39 exist on an RP2350B only; 20-21 and 26-27 are taken from an NES pad, 0-1 from a PS/2 mouse, 22-23 are free.
+- **ESP-01S, GPIO 38-39** and the like (the table of the boards has the pins): an ESP-01S or another ESP8266 or ESP32 with Espressif's AT firmware, wired to the board as in murr: the first pin to the module's
+  RX, the second to its TX, 3.3 V, ground, EN and RST to 3.3 V. On the Murmulator 2.0, 38-39 exist on an RP2350B only; 20-21 and 26-27 are taken from an NES pad, 0-1 from a PS/2 mouse, 22-23 are free.
 
 The module's speed is found by itself, and it remembers its Wi-Fi network. To join one, at the console: `wifi NAME PASSWORD` (in quotes if there is a space in it).
 `wifi` alone tells the state, `wifi /L` lists the networks around. Once online the clock is set, for the zone set in Win+F11. To try it, start `tests/net/services.py` on a
@@ -102,7 +134,7 @@ computer of the same network (Python 3) and `run sock.exe ADDRESS` or `run inet.
 `run tls.exe https://...` shows what a server on the internet answers. Certificates of your own, in PEM, can be put into `\PXA\roots.pem`.
 
 While a computer is at the port, the same console is there too (CDC), where a command is `~C run bench.exe~`. With
-`-DFRANK_CONSOLE=uart` it is on the UART instead, on the PS/2 mouse's pins (GP0, GP1), whatever is in the USB port.
+`-DFRANK_CONSOLE=uart` it is on the UART instead, GP0 and GP1, which are the PS/2 mouse's pins on `M2` and `Z0` and the PS/2 keyboard's on `M1` and `PC` (and a module at other pins of the same UART, UART0, is not offered then), whatever is in the USB port.
 `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only.
 
 MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`, and with

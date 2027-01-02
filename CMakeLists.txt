@@ -20,6 +20,7 @@ set(PICO_BOARD pico2 CACHE STRING "Board type")
 #   git submodule update --init
 #   cmake -B build -DFRANK_BOARD=M2 && cmake --build build
 #
+# The boards looked after here: M1, M2, PC, OL, Z0 and C2 (README.md); tools/build_all.sh builds them all.
 # The boards, drivers and boot come from murr, https://github.com/DnCraptor/murr: the submodule
 # frank-sdk, as murr calls itself. -DFRANK_SDK=PATH takes another checkout.
 cmake_minimum_required(VERSION 3.19)
@@ -33,7 +34,20 @@ if(NOT EXISTS ${FRANK_SDK}/cmake/board.cmake)
     message(FATAL_ERROR "No murr in ${FRANK_SDK}. In the project's directory: git submodule update --init\n"
                         "If that is an old path, delete the build directory as well.")
 endif()
+if(FRANK_BOARD STREQUAL "PC" OR FRANK_BOARD STREQUAL "Z2")     # murm386's names for two of murr's
+    string(REPLACE "PC" "OP" FRANK_BOARD "${FRANK_BOARD}")
+    string(REPLACE "Z2" "Z0" FRANK_BOARD "${FRANK_BOARD}")
+endif()
+if(FRANK_BOARD STREQUAL "Z0")       # as on the other boards: PS/2, and the USB port in both roles. murr's own choice, two hosts, leaves PS/2 out
+    set(FRANK_USB_HOST none CACHE STRING "USB host: native, pio, both or none")
+    set(FRANK_CONSOLE usb CACHE STRING "Console: usb (CDC on the native port), uart or none")
+endif()
 include(${FRANK_SDK}/cmake/board.cmake)
+if(FRANK_BOARD_VIDEO_BACKEND STREQUAL "pio")    # HSTX doesn't reach the HDMI's pins: the PIO's driver that has windows, too, and what is used of it
+    set(FRANK_HDMI_BACKEND lut CACHE STRING "HDMI back-end: hstx, pio, lut or murm")
+    set(FRANK_HDMI_LUT_FORMATS "pal8;rgb444" CACHE STRING "")
+    set(FRANK_HDMI_LUT_SCALES "1;2;1.5" CACHE STRING "")
+endif()
 include(pico_sdk_import.cmake)
 
 project(pico_pxa C CXX ASM)
@@ -160,15 +174,16 @@ target_sources(pico_pxa PRIVATE ${TLS_FILES})
 set_source_files_properties(${TLS_FILES} PROPERTIES COMPILE_OPTIONS -Os)
 target_include_directories(pico_pxa SYSTEM PRIVATE ${PICO_MBEDTLS_PATH}/include)
 target_compile_definitions(pico_pxa PRIVATE "MBEDTLS_CONFIG_FILE=<tls_config.h>")
-if(FRANK_BOARD STREQUAL "M2")       # in the banner and the settings: src/board_name.h
-    target_compile_definitions(pico_pxa PRIVATE FRANK_BOARD_IS_M2=1)
-endif()
 set_source_files_properties(${FRANK_SDK_DIR}/platform/init.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/murr_init.h")
 set_source_files_properties(${FRANK_SDK_DIR}/drivers/input/ps2/ps2.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/ps2_mouse.h")
 set_source_files_properties(${FRANK_SDK_DIR}/drivers/audio/frank_audio.c PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/pwm_sound.h")
+if(FRANK_HDMI_BACKEND STREQUAL "lut")
+    set_source_files_properties(${FRANK_SDK_DIR}/drivers/video/frank_video.c PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/src/lut_top.h")
+endif()
 if(USB_BOTH OR (FRANK_CONSOLE STREQUAL "usb" AND FRANK_USB_HOST STREQUAL "none"))   # Win+F10: src/card.c
     target_compile_definitions(pico_pxa PRIVATE PXA_USB_DISK=1 CFG_TUD_MSC=1 CFG_TUD_MSC_EP_BUFSIZE=4096)
     target_link_options(pico_pxa PRIVATE -Wl,--wrap=tud_descriptor_configuration_cb)

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * The program's screen is 5-6-5 in SRAM: 150 KB, but only while there is a program with windows.
- * Core 1 makes 4-4-4 of a line at a time (convert(), in the line's interrupt: it and all it reads
+ * Core 1 makes 4-4-4 of a line at a time (convert(), in the line's interrupt or before it: it and all it reads
  * in SRAM), murr doubles it. A picture that is turned is read by columns. The bits that get lost come back as a pattern of 2x2 output pixels.
  * The pointer is drawn into the line, never into the program's picture. A menu's window takes whole
  * lines, 640 pixels in the text's palette.
@@ -42,12 +42,62 @@ static const shape_t __not_in_flash("pointer") shapes[] = {
 };
 static struct { volatile uint32_t shape; volatile int32_t x, y; } pointer;
 
+/* HDMI by the PIO (murr's "lut"): there core 1 also encodes each colour that a line has, or each two neighbours that are
+ * not the same where three pixels stand for two. A photo is too much for 31.8 us a line, and a line that comes too late
+ * costs the monitor its sync. So a row of the picture is made once for two lines, where it can be; and the colours are
+ * fewer as soon as the lines are no longer as far ahead as they can be: for all of a picture by `coarse`, which goes back
+ * after a while, and at once for a line that has no time at all.
+ *   0: 4-4-4 with the pattern; 1: without; 2: 3-3-3; 3: 2-2-2, and two pixels for two out of three */
+#if FRANK_VIDEO_HDMI_LUT
+static bool lut;
+#else
+enum { lut = 0 };
+#endif
+enum { AHEAD = 2, COARSEST = 3, FRAMES = 60, LINES = 525 };
+static volatile bool twice;                     /* the window has each row two times */
+static struct { uint32_t first, level, wait, left; bool behind; } coarse;
+static uint32_t __not_in_flash_func(coarse_now)(uint32_t line) {
+    if (!line) {
+        coarse.first += LINES;
+        if (coarse.behind) {
+            if (coarse.level < COARSEST) coarse.level++;
+            if (coarse.wait < 64 * FRAMES) coarse.wait *= 2;    /* each time it was of no use: later */
+            coarse.left = coarse.wait;
+        } else if (coarse.level && !--coarse.left) { coarse.level--; coarse.left = coarse.wait; }
+        coarse.behind = false;
+    }
+    /* coarse.first: how many lines had gone out when this picture's first one was made in time */
+    const int32_t late = frank_video_lines() - coarse.first - line, ahead = AHEAD - late;
+    if (late < 0) coarse.first += late;         /* no line is made earlier than that */
+    if (late <= 0) return coarse.level;
+    coarse.behind = true;
+    return ahead > 0 && coarse.level < COARSEST ? coarse.level + 1 : COARSEST;
+}
+static void __not_in_flash_func(fewer)(uint32_t *to, uint32_t n, uint32_t level) {
+    const uint32_t keep = level == 2 ? 0x0eee0eee : 0x0ccc0ccc, low = ~keep & 0x0fff0fff, down = level == 2 ? 3 : 2;
+    for (; n--; to++) *to = (*to & keep) | (*to >> down & low);                 /* white stays white */
+}
+
+/* The pointer, in the line for this row of the picture */
+static inline __attribute__((always_inline)) void point(uint16_t *at, uint32_t y, uint32_t turn, uint32_t wide) {
+    uint32_t shape = pointer.shape;
+    if (!shape) return;
+    const shape_t *s = &shapes[shape - 1];
+    const int32_t px = pointer.x, py = pointer.y;               /* the arrow itself stands upright on the monitor */
+    const int32_t at_x = !turn ? px : turn == SCREEN_TURNED_RIGHT ? (int32_t)height - 1 - py : py, at_y = !turn ? py : turn == SCREEN_TURNED_RIGHT ? px : (int32_t)width - 1 - px;
+    uint32_t r = y - at_y + s->y, x = at_x - s->x;
+    if (r >= 16) return;
+    for (uint32_t black = s->black[r], white = s->white[r], i = 0; i < 16; i++, x++, black <<= 1, white <<= 1)
+        if (x < wide && (black | white) & 0x8000) at[x] = white & 0x8000 ? 0xfff : 0;
+}
+
 static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_t *out) {
     static const uint32_t __not_in_flash("dither") pattern[2] = { 0x08410000, 0x00200861 };
-    (void)sub;
-    if (row >= OUT_H) return;
+    const uint32_t line = twice ? 2 * row + sub : row;
+    if (line >= OUT_H) return;
+    const uint32_t level = lut && !sub ? coarse_now(line) : 0;
     if (menu) {
-        const uint8_t *text = terminal_window(row);
+        const uint8_t *text = terminal_window(line);
         out->px = text;                         /* NULL: black, beside a picture that is not as wide as the lines now */
         out->w = OUT_W;
         out->fmt = FRANK_PX_PAL8;
@@ -55,12 +105,21 @@ static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_
         if (text || (width != OUT_W / 2 && !turned)) return;
     }
     const uint32_t turn = turned, wide = turn ? height : width;
-    uint32_t y = row * (turn ? width : height) / OUT_H, *to = (uint32_t *)terminal_lines[row & 3], add = pattern[row & 1];
+    uint32_t y = line * (turn ? width : height) / OUT_H, *to = (uint32_t *)terminal_lines[row & 3], add = level ? 0 : pattern[row & 1];
     const uint32_t *from = (const uint32_t *)(frame + y * width);
     out->px = to;
     out->w = wide;
     out->fmt = FRANK_PX_RGB444;
     out->xscale = wide == OUT_W / 2 ? 2 : FRANK_XSCALE_3_2;
+    if (sub) return;                            /* the row is there */
+    const bool thirds = level == COARSEST && !twice;
+    if (thirds) {
+        static uint32_t last;
+        out->w = wide * 3 / 4;
+        out->xscale = 2;
+        if (row & 1 && last == row - 1) { out->px = terminal_lines[last & 3]; last = 0; return; }       /* two lines alike */
+        last = row;
+    }
     if (turn) {
         const bool right = turn == SCREEN_TURNED_RIGHT;
         const uint16_t *p = right ? frame + (height - 1) * width + y : frame + width - 1 - y;
@@ -75,16 +134,10 @@ static void __not_in_flash_func(convert)(uint32_t row, uint32_t sub, frank_line_
         p = p - (p >> 4 & 0x08610861) + add;
         *to++ = (p >> 4 & 0x0f000f00) | (p >> 3 & 0x00f000f0) | (p >> 1 & 0x000f000f);
     }
-    uint32_t shape = pointer.shape;
-    if (!shape) return;
-    const shape_t *s = &shapes[shape - 1];
-    const int32_t px = pointer.x, py = pointer.y;               /* the arrow itself stands upright on the monitor */
-    const int32_t at_x = !turn ? px : turn == SCREEN_TURNED_RIGHT ? (int32_t)height - 1 - py : py, at_y = !turn ? py : turn == SCREEN_TURNED_RIGHT ? px : (int32_t)width - 1 - px;
-    uint32_t r = y - at_y + s->y, x = at_x - s->x;
-    if (r >= 16) return;
-    uint16_t *line = (uint16_t *)terminal_lines[row & 3];
-    for (uint32_t black = s->black[r], white = s->white[r], i = 0; i < 16; i++, x++, black <<= 1, white <<= 1)
-        if (x < wide && (black | white) & 0x8000) line[x] = white & 0x8000 ? 0xfff : 0;
+    uint16_t *at = (uint16_t *)terminal_lines[row & 3];
+    point(at, y, turn, wide);
+    if (level > 1) fewer((uint32_t *)at, wide / 2, level);
+    if (thirds) for (uint32_t i = 0; i < wide * 3 / 4; i++) at[i] = at[i * 4 / 3];
 }
 
 /* ---- the platform of src/ce ---- */
@@ -101,7 +154,8 @@ void screen_way(int *dx, int *dy) {
     if (turned == SCREEN_TURNED_LEFT) { *dx = -y; *dy = x; }
 }
 static void show(int16_t w) {                   /* so wide, in the middle */
-    frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = 1 });
+    twice = lut && frame && !narrow();
+    frank_video_set_window(&(frank_window_t){ .x = (OUT_W - w) / 2, .w = w, .h = OUT_H, .yscale = twice ? 2 : 1 });
 }
 bool plat_screen(plat_screen_t *s) {
     plat_screen_size(&s->w, &s->h);
@@ -117,6 +171,12 @@ bool plat_screen(plat_screen_t *s) {
     height = s->h;
     pointer.shape = 0;
     input_start();
+#if FRANK_VIDEO_HDMI_LUT
+    lut = !strcmp(frank_video_backend(), "lut");
+#endif
+    coarse.level = 0;
+    coarse.first = frank_video_lines() + OUT_H * 1000;          /* too late by far: the first line puts it right */
+    coarse.wait = 2 * FRAMES;
     frame = p;
     menu = false;
     turned = turn_now();
@@ -138,10 +198,10 @@ void screen_menu(bool open) {
 void plat_screen_end(void) {
     if (!frame) return;
     frank_video_set_line_callback(NULL);        /* the text again */
-    show(OUT_W);
     sleep_us(200);                              /* core 1 may still be at a line */
     free(frame);
     frame = NULL;
+    show(OUT_W);
 }
 void plat_cursor(uint32_t shape, int32_t x, int32_t y) {
     pointer.x = x;
