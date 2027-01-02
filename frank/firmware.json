@@ -1,0 +1,59 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "pico-pxa",
+  "name": "pico-pxa",
+  "category": "computer",
+  "authors": ["DnCraptor"],
+  "psram": "required",
+  "audio": ["I2S", "PWM", "HDMI"],
+  "text": {
+    "en": {
+      "excerpt": "Runs Windows CE and Pocket PC programs for ARM (Intel XScale PXA255 and the like) from the SD card, without a copy of Windows CE.",
+      "summary": "Only the program itself is translated, from ARM and Thumb of ARMv5TE to the RP2350's own code; the Windows CE functions it calls are native code in the firmware, so no ROM image is needed. Programs are copied to the folder PXA of the SD card, or installed on the board from their .cab. An 80x30 console starts them. One program runs at a time, 320x240 or 240x320, doubled on the monitor. The release has PXA.zip, a folder for the card with test programs. An RP2350 with PSRAM is needed.",
+      "highlights": [
+        "Windows, dialogs, menus, the standard and the common controls, a Pocket PC's shell, TrueType fonts.",
+        "Games that draw through GAPI, upright or turned; a pad's buttons are the Pocket PC's keys.",
+        "Threads, files, a registry, exceptions, a program's own DLLs, files mapped into memory.",
+        "Sound through I2S, PWM or HDMI, chosen while a program runs.",
+        "The network through a ZiModem at the USB port or an ESP-01S at GPIOs: Winsock, HTTP, HTTPS and FTP.",
+        "PS/2 and USB keyboards and mice, NES, SNES and USB gamepads; the pad or the keypad can be the mouse.",
+        "Win+F10 shows the SD card to a computer as a USB disk, also while a program runs."
+      ]
+    },
+    "ru": {
+      "excerpt": "Запускает программы Windows CE и Pocket PC для ARM (Intel XScale PXA255 и подобных) с SD-карты, сама Windows CE не нужна.",
+      "summary": "Транслируется только сама программа, из ARM и Thumb (ARMv5TE) в родной код RP2350, а функции Windows CE, которые она вызывает, написаны в прошивке родным кодом. Образ ПЗУ не нужен. Программы копируют в папку PXA на SD-карте или устанавливают из .cab прямо на плате, запускаются они из консоли 80x30. Одновременно работает одна программа, 320x240 или 240x320, на мониторе картинка удвоена. В релизе есть PXA.zip, папка для карты с тестовыми программами. Нужен RP2350 с PSRAM.",
+      "highlights": [
+        "Окна, диалоги, меню, стандартные и общие элементы управления, оболочка Pocket PC, шрифты TrueType.",
+        "Игры через GAPI, прямо или с поворотом экрана; кнопки геймпада работают как клавиши Pocket PC.",
+        "Потоки, файлы, реестр, исключения, собственные DLL программы, файлы, отображённые в память.",
+        "Звук через I2S, PWM или HDMI, выбирается на ходу.",
+        "Сеть через ZiModem в порту USB или ESP-01S на GPIO: Winsock, HTTP, HTTPS и FTP.",
+        "Клавиатуры и мыши PS/2 и USB, геймпады NES, SNES и USB; мышью может быть геймпад или цифровой блок.",
+        "По Win+F10 SD-карта видна компьютеру как USB-диск, в том числе поверх работающей программы."
+      ]
+    }
+  },
+  "screenshots": ["screens/1.png", "screens/2.png", "screens/3.png", "screens/4.png"],
+  "entries": [
+    {
+      "id": "pico-pxa",
+      "title": "pico-pxa",
+      "description": "Runs Windows CE and Pocket PC programs for ARM from the SD card: windows, GAPI games, sound, files and the network.",
+      "controls": "Win+F11: settings, Win+F12: programs, Win+F10: USB disk, Ctrl+Alt+Del: reset.",
+      "cover": "cover.png",
+      "launcher": false
+    }
+  ],
+  "files": [
+    { "match": "*-{clock}MHz-*", "variant": "" },
+    { "match": "m1p2p-*", "boards": ["M1"], "video": "HDMI + VGA" },
+    { "match": "m2p2p-*", "boards": ["M2"], "video": "HDMI + VGA" },
+    { "match": "PCp2p-*", "boards": ["OP"], "video": "HDMI + VGA" },
+    { "match": "olp2p-*", "boards": ["OL"], "video": "HDMI" },
+    { "match": "z0p2p-*", "boards": ["Z0"], "video": "HDMI + VGA" },
+    { "match": "c2p2p-*", "boards": ["C2"], "video": "HDMI" },
+    { "match": "*-UART*", "skip": true }
+  ]
+}

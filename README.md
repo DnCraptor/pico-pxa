@@ -77,7 +77,15 @@ that murr and murm386 have for them.
 The pins for VGA and PS/2 are on the headers where the board has no sockets. Which of the two outputs is connected is found at the start, but
 not on `Z0`: VGA is to be chosen there, in Win+F11 or by `video = vga` in `\PXA\config.ini`. On `M1` and `Z0` a PIO block makes the HDMI signal, as HSTX does not reach the pins. That takes
 40 KB more of the SRAM, and a picture with very many colours in a line, such as a photo, is shown with fewer of them. While a large program's code is written to
-the flash there the screen is empty. On `M1` a PS/2 mouse and the NES pad have the same pins, 14 and 15: if a mouse answers at the start, the pad is left alone. On a PiZero the pad is on 4 (CLK), 5 (LATCH) and 7 (DATA), as in murr; murm386 has LATCH on 7 and DATA on 6.
+the flash there the screen is empty. On `M1` a PS/2 mouse and the NES pad have the same pins, 14 and 15: if a mouse answers at the start, the pad is left alone. On a PiZero the pad is on 4 (CLK), 5 (LATCH) and 7 (DATA), as in murmulator-os2, pico-speccy and murr; murm386 has LATCH on 7 and DATA on 6.
+
+### Builds
+
+A [release](https://github.com/DnCraptor/pico-pxa/releases) has one `.uf2` for each board of the table above, named by its column "Image", and `PXA.zip`, the folder for the
+card. Take the file of your board: HDMI or VGA and the sound's output are chosen while it runs, so there are no separate files for them. `p2p` in the name says that the board
+needs an RP2350 with PSRAM. What is new in each version: [CHANGELOG.md](CHANGELOG.md).
+
+### Use
 
 Programs are in the folder `\PXA` of the SD card. This repository's [PXA](PXA) is such a folder,
 with the built tests: copy it to the card. The monitor (HDMI or VGA, whichever is connected) shows
@@ -137,7 +145,21 @@ While a computer is at the port, the same console is there too (CDC), where a co
 `-DFRANK_CONSOLE=uart` it is on the UART instead, GP0 and GP1, which are the PS/2 mouse's pins on `M2` and `Z0` and the PS/2 keyboard's on `M1` and `PC` (and a module at other pins of the same UART, UART0, is not offered then), whatever is in the USB port.
 `-DPXA_VIDEO_OUT=hdmi` or `vga` builds for one output only.
 
-MIT License. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`, and with
+### TODO
+
+- [ ] All boards but the Murmulator 2.0 have to be tried as hardware, above all HDMI from a PIO block at 504 MHz on `M1` and `Z0`.
+- [ ] `tools\build_all.bat` has not been run on Windows yet.
+- [ ] VGA on `Z0` is not found by itself: murr's probe (`probe: strict` in `boards/z0.yaml`) takes a VGA cable with a monitor for HDMI.
+- [ ] `PocketSCUMM.exe queen`, a game straight from the command line, ends with a fault: ScummVM 0.9.1 copies from NULL there. From its menu the game runs.
+- [ ] `P133` in the images' names is the limit in murr's board files; at 504 MHz the PSRAM of these boards runs at 126 MHz.
+- [ ] TLS 1.3, client certificates, FTPS; Digest and NTLM, a cache and lasting cookies in wininet.
+- [ ] IPv6, multicast and raw sockets in Winsock.
+- [ ] Recording, MIDI, `sndPlaySound`, `MessageBeep`, COM ports, message queues.
+- [ ] CABs of the LZX kind, and a CAB's own setup DLL.
+
+### Licence
+
+[MIT License](LICENSE) for what is in this repository. `src/ce/coredll_ord.h` contains a list from wcecl, see `LICENSES/wcecl.txt`, and with
 `commctrl_ord.h` and `aygshell_ord.h` numbers from RetDec, see `LICENSES/retdec.txt`; the font 8x16, the
 regions and the scheme of the windows are from murm386, see `LICENSES/murm386.txt`; the small font (`src/ce/font_small.c`)
 is made from DejaVu Sans, see `LICENSES/dejavu.txt`. The TrueType engine (`src/ce/truetype.c`, `ttinterp.c`) is from murm386 too. The fonts in
@@ -145,3 +167,5 @@ is made from DejaVu Sans, see `LICENSES/dejavu.txt`. The TrueType engine (`src/c
 License 1.1, see `LICENSES/OFL-1.1.txt`. The network through a ZiModem uses lwIP from the Pico SDK, see `LICENSES/lwip.txt`, and https
 uses its Mbed TLS under the Apache License 2.0, see `LICENSES/mbedtls.txt`. The certificate authorities (`src/net/roots.bin`) are made from Mozilla's list and
 under the Mozilla Public License 2.0, see `LICENSES/roots.txt`.
+The firmware is also linked with [murr](LICENSES/murr.txt), which lists the origin and the licence of its parts, the [Pico SDK](LICENSES/pico-sdk.txt), [TinyUSB](LICENSES/tinyusb.txt),
+[FatFs](LICENSES/fatfs.txt), the [SPI driver](LICENSES/sd_spi.txt) for the SD card, [decoders for USB gamepads](LICENSES/usb_pads.txt) and [newlib](LICENSES/newlib.txt).
